@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="org.example.trai.mapper.WordMapper">
+
+    <insert id="insertOneWord" useGeneratedKeys="true" keyProperty="id">
+        insert into word(word, meaning, phonetic, sentence)
+        values (#{word},#{meaning},#{phonetic},#{sentence})
+    </insert>
+
+    <select id="queryByWord" resultType="org.example.trai.entity.PO.WordPO">
+        select id from word where word=#{word}
+    </select>
+
+    <select id="queryByIds" resultType="org.example.trai.entity.PO.WordPO">
+        select id, word, phonetic, meaning, sentence
+        from word
+        where id in
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+
+    <update id="updateWord">
+        update word
+        <set>
+            <if test="word != null and word != ''">word = #{word},</if>
+            <if test="phonetic != null and phonetic != ''">phonetic = #{phonetic},</if>
+            <if test="meaning != null and meaning != ''">meaning = #{meaning},</if>
+            <if test="sentence != null and sentence != ''">sentence = #{sentence},</if>
+        </set>
+        where id = #{id}
+    </update>
+
+
+</mapper>

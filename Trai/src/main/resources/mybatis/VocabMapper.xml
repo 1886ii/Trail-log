@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="org.example.trai.mapper.VocabMapper">
+
+
+    <insert id="insertOneVocab">
+        insert into vocab(vocab_name, grade, description)
+                    value(#{vocabName},#{grade},#{description})
+    </insert>
+
+    <update id="updateVocab">
+        update vocab
+        <set>
+            <if test="vocabName != null and vocabName != ''">
+                vocab_name = #{vocabName},
+            </if>
+            <if test="grade != null">
+                grade = #{grade},
+            </if>
+            <if test="description != null">
+                description = #{description},
+            </if>
+        </set>
+        where id = #{id}
+    </update>
+
+
+    <select id="queryAll" resultType="org.example.trai.entity.PO.VocabPO">
+        select id, vocab_name, grade, description, create_time, update_time from vocab
+    </select>
+</mapper>
