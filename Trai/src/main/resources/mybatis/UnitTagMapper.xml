@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="org.example.trai.mapper.UnitTagMapper">
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        insert into unit_tag(unit_name,vocab_id) values (#{unitName}, #{vocabId});
+    </insert>
+
+    <select id="queryByVocabId" resultType="org.example.trai.entity.PO.UnitTagPO">
+        select id, unit_name from unit_tag where vocab_id=#{vocabId}
+    </select>
+
+</mapper>

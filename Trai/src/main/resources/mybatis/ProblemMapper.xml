@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="org.example.trai.mapper.ProblemMapper">
+    <select id="queryList" resultType="org.example.trai.entity.PO.ProblemPO">
+        select * from problem
+        where state = 0
+        <if test="subjectId != null">and subject_id = #{subjectId}</if>
+        <if test="grade != null">and (grade = #{grade} or grade = 0)</if>
+        <if test="problemTypeId != null">and problem_type_id = #{problemTypeId}</if>
+        <if test="knowledgeTagId != null">and knowledge_tag_id = #{knowledgeTagId}</if>
+        <if test="keyword != null and keyword != ''">and problem like concat('%', #{keyword}, '%')</if>
+        order by id desc
+        limit #{pageNum}, #{pageSize}
+    </select>
+
+    <select id="queryByIds" resultType="org.example.trai.entity.PO.ProblemPO">
+        select * from problem where id in
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+
+    <update id="update">
+        update problem
+        <set>
+            <if test="subjectId != null">subject_id = #{subjectId},</if>
+            <if test="problemTypeId != null">problem_type_id = #{problemTypeId},</if>
+            <if test="knowledgeTagId != null">knowledge_tag_id = #{knowledgeTagId},</if>
+            <if test="grade != null">grade = #{grade},</if>
+            <if test="difficultyLevel != null">difficulty_level = #{difficultyLevel},</if>
+            <if test="score != null">score = #{score},</if>
+            <if test="problem != null">problem = #{problem},</if>
+            <if test="options != null">options = #{options},</if>
+            <if test="photo != null">photo = #{photo},</if>
+            <if test="answer != null">answer = #{answer},</if>
+            <if test="scorePoints != null">score_points = #{scorePoints},</if>
+            <if test="analysis != null">analysis = #{analysis},</if>
+            sub_problem_ids = #{subProblemIds},
+        </set>
+        where id = #{id} and state = 0
+    </update>
+
+
+</mapper>

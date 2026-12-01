@@ -10,5 +10,5 @@ import java.util.List;
 public interface SubjectMapper {
     List<SubjectPO> queryAll();
 
-    int insert(UserPO userPO);
+    int insert(SubjectPO subjectPO);
 }
