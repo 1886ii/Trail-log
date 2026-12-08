@@ -4,8 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#F5F6F8">
+<link rel="icon" type="image/x-icon" href="favicon.ico">
 <title>作文批改 · 学迹管理端</title>
-<link rel="stylesheet" href="style.css?v=20261021c">
+<link rel="stylesheet" href="style.css?v=20261114c">
 </head>
 <body data-page="essays" data-title="作文批改" data-sub="AI 先评阅打分，你确认后同步给学生 · 引导和点评不打分压制表达欲">
 
@@ -35,8 +36,9 @@
         <div class="sec-title">学生提交 <span class="count" id="s-cnt"></span></div>
         <div class="grid g-auto" id="subs"></div>
         <p class="hint">
-          流程：学生端提交 → AI 按「采分点 + 结构 + 表达」出分与点评（秒级）→ <b>你复核确认</b> →
-          结果同步到学生端「作文」页。复核时可以直接改分、补一句鼓励的话 —— 低分作文永远先给“结构点评 + 升格建议”，不堆分数打击。
+          链路：题库按<b>简答题</b>录作文、知识点标<b>「作文」</b> → 上方「发布作文任务」按知识点查询选题下发（写入后端 essay 表）→
+          学生端提交写 <b>problem_record</b> → AI 评分（TODO）→ <b>你复核确认</b> → 学生看到结果。
+          后端暂无「学生提交列表」查询接口 → 提交区恒空状态，不再显示演示提交；任务列表 / 佳作库已接服务端（空 = 空状态，不加载 seed 演示）。已接后端：任务列表/发布/下架/删除、复核、佳作查询/入库/移出。
         </p>
       </section>
 
@@ -56,13 +58,84 @@
   </div>
 </div>
 
-<script src="demo.js?v=20261021c"></script>
-<script src="admin.js?v=20261021c"></script>
+<script src="demo.js?v=20261114c"></script>
+<script src="admin.js?v=20261114c"></script>
 <script>
 (function () {
   var E = ADMIN.esc, I = ADMIN.icon;
   var students = DB.get('students', []);
   function stu(id) { return students.filter(function (s) { return s.id === id; })[0] || { name: '?', color: 'c1', initial: '?' }; }
+
+  /* ============================================================
+     后端接入层（与 qbank/tasks 同风格：ADMIN.api 已解包 data，非 200 抛错）
+     · 后端已实现：任务列表 /admin/essay/list、佳作列表 /admin/essay/featured/list、
+       publish / state / review / featured/add|remove
+     · 后端未实现：学生提交列表（无查询接口）→ 提交区恒空状态。
+     · 数据口径：任务/佳作全部以服务端为唯一真源，未连通或无数据 = 空状态，绝不回落 seed 演示。
+     ============================================================ */
+  var SRV_TOPICS = [];      /* 题库作文题候选（知识点含「作文」）[{id, problem, subjectName, scorePoints, analysis}] */
+
+  function srvPublish(dto) {
+    return ADMIN.api('/admin/essay/publish', { method: 'POST', body: JSON.stringify(dto) });
+  }
+  function srvState(id, state) {
+    return ADMIN.api('/admin/essay/state?id=' + encodeURIComponent(id) + '&state=' + state, { method: 'POST' });
+  }
+  function srvReview(dto) {
+    return ADMIN.api('/admin/essay/review', { method: 'POST', body: JSON.stringify(dto) });
+  }
+  function srvFeaturedAdd(dto) {
+    return ADMIN.api('/admin/essay/featured/add', { method: 'POST', body: JSON.stringify(dto) });
+  }
+  function srvFeaturedRemove(id) {
+    return ADMIN.api('/admin/essay/featured/remove?id=' + encodeURIComponent(id), { method: 'POST' });
+  }
+
+  /* ---------- 服务端数据（唯一真源；未连通/无数据 = 空状态，绝不回落 seed 演示） ----------
+     · SRV_ESSAYS：作文任务列表 GET /admin/essay/list（1 进行中 / 2 已结束，含题面科目名截止时间）
+     · SRV_FEATS ：佳作库 GET /admin/essay/featured/list（正文快照 + tags）
+     · 学生提交列表后端暂无接口 → 提交区恒空状态，不编造演示提交。 */
+  var SRV_ESSAYS = null;   /* null=加载中；'offline'=未连通；[]=连通但无数据 */
+  var SRV_FEATS = null;
+
+  function srvEssaysLoad(done) {
+    ADMIN.api('/admin/essay/list')
+      .then(function (list) { SRV_ESSAYS = list || []; })
+      .catch(function () { SRV_ESSAYS = 'offline'; })
+      .then(function () { if (done) done(); });
+  }
+  function srvFeatsLoad(done) {
+    ADMIN.api('/admin/essay/featured/list')
+      .then(function (list) { SRV_FEATS = list || []; })
+      .catch(function () { SRV_FEATS = 'offline'; })
+      .then(function () { if (done) done(); });
+  }
+  function refreshAll(done) {
+    srvEssaysLoad(function () {
+      srvFeatsLoad(function () { render(); if (done) done(); });
+    });
+  }
+
+  /* 拉题库作文题作为选题候选：POST /admin/problem/list {pageNum:1, pageSize:200}
+     口径：知识点标签含「作文」的题才是作文题（题型仍按简答题录入，不在题型层区分）；
+     VO 字段：id / problem / subjectName / knowledgeTagName / scorePoints / analysis */
+  function srvLoadTopics() {
+    return ADMIN.api('/admin/problem/list', { method: 'POST', body: JSON.stringify({ pageNum: 1, pageSize: 200 }) })
+      .then(function (list) {
+        SRV_TOPICS = (list || []).filter(function (v) {
+          return /作文/.test(v.knowledgeTagName || '');
+        }).map(function (v) {
+          return {
+            topicId: v.id, title: v.problem || '', subject: v.subjectName || '',
+            scorePoints: v.scorePoints || '', analysis: v.analysis || ''
+          };
+        });
+        return SRV_TOPICS;
+      }).catch(function () { SRV_TOPICS = []; return []; });
+  }
+
+  /* 题干截取（选题下拉只显一行） */
+  function brief(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n) + '…' : s; }
 
   /* ---------- 截止时间：选择器默认值 + 可读文案 ---------- */
   function p2(n) { return (n < 10 ? '0' : '') + n; }
@@ -84,58 +157,44 @@
     return (sameYear ? '' : m[1] + '年') + (+m[2]) + '月' + (+m[3]) + '日 ' + m[4] + ':' + m[5];
   }
 
-  function render() {
-    var essays = DB.get('essays', []);
-    document.getElementById('t-cnt').textContent = '· ' + essays.length + ' 个任务';
+  /* '2026-12-05 20:00:00'（后端）→ '12月5日 20:00'；datetime-local 兜底复用 fmtDue */
+  function fmtSrvDue(s) {
+    var m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})/.exec(s || '');
+    if (!m) return fmtDue(s);
+    var sameYear = (+m[1] === new Date().getFullYear());
+    return (sameYear ? '' : m[1] + '年') + (+m[2]) + '月' + (+m[3]) + '日 ' + m[4] + ':' + m[5];
+  }
 
-    document.getElementById('t-rows').innerHTML = essays.map(function (t) {
-      var subs = t.subs || [];
-      var need = (t.students || []).length || subs.length;
-      return '<tr data-id="' + t.id + '">' +
-        '<td><div class="t-main">' + E(t.title) + '</div><div class="t-sub">' + E(t.id) + ' · 不少于 ' + t.minWords + ' 词/字</div></td>' +
-        '<td><span class="chip ' + (t.subject === '数学' ? 'brand' : '') + '">' + E(t.subject) + '</span>' +
-          '<div class="t-sub">' + (t.points || []).length + ' 个采分点</div></td>' +
-        '<td>' + E(fmtDue(t.due)) + '</td>' +
-        '<td>' + subs.length + ' / ' + (t.published ? Math.max(need, subs.length) : '—') + ' 篇</td>' +
-        '<td>' + (t.published ? '<span class="chip ok">已发布</span>' : '<span class="chip warn">草稿</span>') +
-          (subs.some(function (s) { return s.status === '待复核'; }) ? ' <span class="chip danger">有待复核</span>' : '') + '</td>' +
+  function render() {
+    /* ---------- 作文任务表：服务端 essay 列表（唯一真源） ----------
+       SRV_ESSAYS：null=加载中 / 'offline'=未连通 / []=连通但无数据 */
+    var essays = Array.isArray(SRV_ESSAYS) ? SRV_ESSAYS : [];
+    var rows = essays.map(function (t) {
+      return '<tr data-id="' + E(t.id) + '">' +
+        '<td><div class="t-main">' + E(t.title) + '</div><div class="t-sub">essay #' + t.id +
+          ' · 不少于 ' + (t.minWords || 0) + ' 词/字</div></td>' +
+        '<td><span class="chip">' + E(t.subjectName || '—') + '</span></td>' +
+        '<td>' + E(fmtSrvDue(t.dueTime)) + '</td>' +
+        '<td>—</td>' +
+        '<td>' + (t.state === 2 ? '<span class="chip warn">已结束</span>' : '<span class="chip ok">进行中</span>') + '</td>' +
         '<td class="t-act">' +
-          '<button class="btn btn-xs btn-ghost" data-act="pub">' + (t.published ? '下架' : '发布') + '</button> ' +
+          '<button class="btn btn-xs btn-ghost" data-act="pub">' + (t.state === 2 ? '发布' : '下架') + '</button> ' +
           '<button class="btn btn-xs btn-ghost" data-act="del">' + I('trash') + '</button>' +
         '</td></tr>';
-    }).join('') || '<tr><td colspan="6"><div class="empty"><div class="empty-title">还没有作文任务</div></div></td></tr>';
-
-    var subs = [];
-    essays.forEach(function (t) {
-      (t.subs || []).forEach(function (s) { subs.push({ task: t, sub: s }); });
     });
-    subs.sort(function (a, b) { return b.sub.at - a.sub.at; });
-    document.getElementById('s-cnt').textContent = '· ' + subs.length + ' 篇 · 待复核 ' +
-      subs.filter(function (x) { return x.sub.status === '待复核'; }).length + ' 篇';
+    var emptyMsg = SRV_ESSAYS === 'offline'
+      ? '后端未连通，加载不到作文任务'
+      : (SRV_ESSAYS === null ? '正在加载作文任务…' : '还没有作文任务');
+    document.getElementById('t-cnt').textContent = '· ' + essays.length + ' 个任务';
+    document.getElementById('t-rows').innerHTML = rows.join('') ||
+      '<tr><td colspan="6"><div class="empty"><div class="empty-title">' + emptyMsg +
+      '</div><div class="empty-sub">点右上「发布作文任务」从题库布置一篇</div></div></td></tr>';
 
-    document.getElementById('subs').innerHTML = subs.length ? subs.map(function (x, i) {
-      var s = stu(x.sub.sid), t = x.task, sub = x.sub;
-      var cls = sub.status === '待复核' ? 'warn' : 'ok';
-      return '<div class="card" data-i="' + i + '" style="cursor:pointer">' +
-        '<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">' + ADMIN.avatar(s) +
-          '<div style="flex:1;min-width:0"><div style="font-size:13.5px;font-weight:600">' + E(s.name) + '</div>' +
-          '<div class="row-meta">' + E(t.subject) + ' · ' + E(t.title) + ' · ' + ADMIN.ago(sub.at) + '</div></div>' +
-          '<span class="chip ' + cls + '">' + E(sub.status) + '</span></div>' +
-        '<div class="bar-row"><div class="bar"><i class="' + (sub.aiScore >= 85 ? 'ok' : (sub.aiScore < 70 ? 'warn' : '')) +
-          '" style="--w:' + sub.aiScore + '%"></i></div><span class="bar-val">AI ' + sub.aiScore + '</span></div>' +
-        '<p class="row-meta" style="margin-top:10px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">' +
-          E(sub.text) + '</p>' +
-        '<div class="btn-row" style="margin-top:12px">' +
-          (sub.status === '待复核' ? '<button class="btn btn-sm btn-primary" data-open="' + i + '">复核确认</button>'
-            : '<button class="btn btn-sm" data-open="' + i + '">查看批改</button>') +
-          '<button class="btn btn-sm btn-ghost" data-feat="' + i + '">' + I('star') +
-            (sub.featured ? '移出佳作' : '设为佳作') + '</button>' +
-          '<span class="row-meta" style="margin-left:auto">' + sub.words + ' 词/字' +
-          (sub.reviewer ? ' · 复核：' + E(sub.reviewer) : '') + '</span>' +
-        '</div>' +
-      '</div>';
-    }).join('') : '<div class="card"><div class="empty"><div class="ico">' + I('pen') + '</div>' +
-      '<div class="empty-title">还没有提交</div><div class="empty-sub">发布任务后，学生端「作文」页就能写</div></div></div>';
+    /* ---------- 学生提交区：后端暂无提交列表查询接口 → 恒空状态，不编造演示提交 ---------- */
+    document.getElementById('s-cnt').textContent = '· 暂无接口';
+    document.getElementById('subs').innerHTML = '<div class="card"><div class="empty"><div class="ico">' + I('pen') + '</div>' +
+      '<div class="empty-title">提交列表暂未接入</div>' +
+      '<div class="empty-sub">学生提交写在 problem_record，后端补提交查询接口后这里显示真实提交与批改</div></div></div>';
 
     renderFeatured();
   }
@@ -149,74 +208,94 @@
     var refId = task.id + '|' + sub.sid;
     return DB.get('featured', []).some(function (f) { return f.refId === refId; });
   }
-  /* 学生作文 ⇄ 佳作库 来回切 */
+  /* 学生作文 ⇄ 佳作库 来回切（无真实 recordId 的本地提交仅本地入选） */
   function toggleFeature(task, sub) {
     var refId = task.id + '|' + sub.sid;
     var list = DB.get('featured', []);
-    if (list.some(function (f) { return f.refId === refId; })) {
-      DB.set('featured', list.filter(function (f) { return f.refId !== refId; }));
-      sub.featured = false;
-      ADMIN.toast('已移出佳作库');
-    } else {
-      list.unshift({
-        id: featId(), from: 'essay', refId: refId, subject: task.subject, title: task.title,
+    var exist = list.filter(function (f) { return f.refId === refId; })[0];
+    if (exist) {
+      function removeIt() {
+        DB.set('featured', DB.get('featured', []).filter(function (f) { return f.refId !== refId; }));
+        sub.featured = false;
+        DB.set('essays', DB.get('essays', []));
+        ADMIN.toast('已移出佳作库'); render();
+      }
+      if (exist.srvId) srvFeaturedRemove(exist.srvId).then(removeIt).catch(function (err) {
+        ADMIN.toast('后端移出失败：' + ((err && err.message) || '后端未连通'), 'warn');
+      });
+      else removeIt();
+      return;
+    }
+    /* 入选：有真实 recordId 先发后端 sourceType=1，否则仅本地 */
+    function addLocal(fid) {
+      var l = DB.get('featured', []);
+      l.unshift({
+        id: featId(), srvId: fid || null, from: 'essay', refId: refId, subject: task.subject, title: task.title,
         author: stu(sub.sid).name, sid: sub.sid, words: sub.words,
         tags: ['学生作文', task.subject], at: Date.now(), by: '我 · 作文批改入选',
-        note: sub.note || (sub.aiComment || '').slice(0, 70),
-        text: sub.text
+        note: sub.note || (sub.aiComment || '').slice(0, 70), text: sub.text
       });
-      DB.set('featured', list);
+      DB.set('featured', l);
       sub.featured = true;
-      ADMIN.toast('已收入佳作库，学生端「佳作」位可见');
+      DB.set('essays', DB.get('essays', []));
+      ADMIN.toast(fid ? '已收入佳作库（后端已入库）' : '已收入佳作库（仅本地）');
+      render();
     }
-    DB.set('essays', DB.get('essays', []));
-    render();
+    if (sub.rid) {
+      srvFeaturedAdd({
+        sourceType: 1, recordId: sub.rid, problemId: task.topicId || null,
+        title: task.title, author: stu(sub.sid).name, content: sub.text,
+        wordCount: sub.words, recommend: sub.note || (sub.aiComment || '').slice(0, 70),
+        tags: ['学生作文', task.subject]
+      }).then(function (fid) { addLocal(fid); }).catch(function () { addLocal(null); });
+    } else addLocal(null);
   }
 
   function renderFeatured() {
-    var list = DB.get('featured', []);
-    document.getElementById('f-cnt').textContent = '· ' + list.length + ' 篇';
-    document.getElementById('feats').innerHTML = list.length ? list.map(function (f) {
-      var fromChip = f.from === 'manual'
-        ? '<span class="chip brand">' + I('pen') + '手动录入</span>'
-        : '<span class="chip ok">' + I('star') + '学生作文</span>';
+    var feats = Array.isArray(SRV_FEATS) ? SRV_FEATS : [];
+    document.getElementById('f-cnt').textContent = '· ' + feats.length + ' 篇';
+    document.getElementById('feats').innerHTML = feats.length ? feats.map(function (f) {
+      var fromChip = f.cat && f.cat.indexOf('学生') >= 0
+        ? '<span class="chip ok">' + I('star') + '学生作文</span>'
+        : '<span class="chip brand">' + I('pen') + '手动录入</span>';
+      var tags = f.tags || [];
       return '<div class="card">' +
         '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
           '<span style="font-size:14px;font-weight:600">' + E(f.title) + '</span>' + fromChip +
-          '<span class="chip">' + E(f.subject) + '</span></div>' +
-        '<div class="row-meta" style="margin-top:6px">' + E(f.author || '—') + ' · ' + (f.words || 0) +
-          ' 字/词 · 入选 ' + ADMIN.ago(f.at) + '</div>' +
+          (tags.length ? '<span class="chip">' + E(tags[0]) + '</span>' : '') + '</div>' +
+        '<div class="row-meta" style="margin-top:6px">' + E(f.author || '—') + ' · ' + (f.wordCount || 0) +
+          ' 字/词 · 入选 ' + E(f.createTime || '') + '</div>' +
         '<p class="row-meta" style="margin:8px 0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">' +
-          E(f.text) + '</p>' +
-        (f.note ? '<div class="ai-bar" style="background:var(--surface-2);color:var(--text-2);align-items:flex-start;line-height:1.7">' +
-          I('sparkle') + '<span>' + E(f.note) + '</span></div>' : '') +
+          E(f.content) + '</p>' +
+        (f.recommend ? '<div class="ai-bar" style="background:var(--surface-2);color:var(--text-2);align-items:flex-start;line-height:1.7">' +
+          I('sparkle') + '<span>' + E(f.recommend) + '</span></div>' : '') +
         '<div class="btn-row" style="margin-top:12px">' +
           '<button class="btn btn-sm" data-fact="view" data-fid="' + f.id + '">查看全文</button>' +
           '<button class="btn btn-sm btn-ghost" data-fact="out" data-fid="' + f.id + '">移出佳作</button>' +
-          '<span class="row-meta" style="margin-left:auto">' + E(f.by || '') + '</span>' +
         '</div></div>';
     }).join('') : '<div class="card"><div class="empty"><div class="ico">' + I('star') + '</div>' +
-      '<div class="empty-title">佳作库还是空的</div><div class="empty-sub">点右上「录入佳作」，或在学生提交里点「设为佳作」</div></div></div>';
+      '<div class="empty-title">' + (SRV_FEATS === 'offline' ? '后端未连通，加载不到佳作库'
+        : (SRV_FEATS === null ? '正在加载佳作库…' : '佳作库还是空的')) + '</div>' +
+      '<div class="empty-sub">点右上「录入佳作」手录一篇范文</div></div></div>';
   }
 
-  /* 佳作全文 */
+  /* 佳作全文（服务端 FeaturedVO 字段） */
   function openFeat(f) {
+    var isStudent = f.cat && f.cat.indexOf('学生') >= 0;
     ADMIN.drawer({
       title: '佳作 · 《' + f.title + '》',
       body: '<div class="chipline" style="margin-bottom:12px">' +
-          '<span class="pill">' + E(f.subject) + '</span>' +
           '<span class="pill">' + E(f.author || '—') + '</span>' +
-          '<span class="pill">' + (f.words || 0) + ' 字/词</span>' +
-          '<span class="chip ' + (f.from === 'manual' ? 'brand' : 'ok') + '">' +
-            (f.from === 'manual' ? '手动录入' : '学生作文') + '</span>' +
+          '<span class="pill">' + (f.wordCount || 0) + ' 字/词</span>' +
+          '<span class="chip ' + (isStudent ? 'ok' : 'brand') + '">' +
+            (isStudent ? '学生作文' : '手动录入') + '</span>' +
         '</div>' +
-        '<div class="q-prev" style="line-height:1.95;white-space:pre-wrap">' + E(f.text) + '</div>' +
+        '<div class="q-prev" style="line-height:1.95;white-space:pre-wrap">' + E(f.content) + '</div>' +
         '<div class="flabel" style="margin-top:16px">推荐语（学生端会看到）</div>' +
         '<div class="ai-bar" style="background:var(--surface-2);color:var(--text-2);align-items:flex-start;line-height:1.7">' +
-          I('sparkle') + '<span>' + E(f.note || '（未填推荐语）') + '</span></div>' +
+          I('sparkle') + '<span>' + E(f.recommend || '（未填推荐语）') + '</span></div>' +
         '<div class="kv" style="margin-top:14px">' +
-          '<div class="kv-row"><div class="kv-k">入选时间</div><div class="kv-v">' + ADMIN.ago(f.at) + '</div></div>' +
-          '<div class="kv-row"><div class="kv-k">来源</div><div class="kv-v">' + E(f.by || '—') + '</div></div>' +
+          '<div class="kv-row"><div class="kv-k">入选时间</div><div class="kv-v">' + E(f.createTime || '—') + '</div></div>' +
           ((f.tags && f.tags.length) ? '<div class="kv-row"><div class="kv-k">标签</div><div class="kv-v">' +
             E(f.tags.join(' · ')) + '</div></div>' : '') +
         '</div>',
@@ -257,21 +336,24 @@
           if (!title) { ADMIN.toast('请填写标题', 'warn'); return; }
           if (!text) { ADMIN.toast('正文不能为空', 'warn'); return; }
           var raw = d.querySelector('#f-words').value;
-          var list = DB.get('featured', []);
-          list.unshift({
-            id: featId(), from: 'manual', refId: null,
-            subject: d.querySelector('#f-subject').value, title: title,
-            author: d.querySelector('#f-author').value.trim() || '未署名',
-            sid: null, words: +raw || text.replace(/\s/g, '').length,
-            tags: d.querySelector('#f-tags').value.split(/[,，、\s]+/).filter(Boolean),
-            at: Date.now(), by: '我 · 手动录入',
-            note: d.querySelector('#f-note').value.trim(),
-            text: text
+          var words = +raw || text.replace(/\s/g, '').length;
+          var tags = d.querySelector('#f-tags').value.split(/[,，、\s]+/).filter(Boolean);
+          var note = d.querySelector('#f-note').value.trim();
+          var okBtn = d.querySelector('[data-x="ok"]');
+          okBtn.disabled = true; okBtn.textContent = '保存中…';
+
+          /* 后端手录范文 sourceType=2；成功后刷新服务端佳作列表（不落本地演示） */
+          srvFeaturedAdd({
+            sourceType: 2, recordId: null, problemId: null,
+            title: title, author: d.querySelector('#f-author').value.trim() || '未署名',
+            content: text, wordCount: words, recommend: note, tags: tags
+          }).then(function (fid) {
+            ADMIN.closeDrawer(); ADMIN.toast('已收入佳作库（后端已入库）');
+            srvFeatsLoad(function () { render(); });
+          }).catch(function (err) {
+            okBtn.disabled = false; okBtn.textContent = '收入佳作库';
+            ADMIN.toast('收入失败：' + ((err && err.message) || '后端未连通'), 'warn');
           });
-          DB.set('featured', list);
-          ADMIN.closeDrawer();
-          ADMIN.toast('已收入佳作库');
-          render();
         });
       }
     });
@@ -329,18 +411,34 @@
         var ok = d.querySelector('[data-x="ok"]');
         if (ok) ok.addEventListener('click', function () {
           var st = ADMIN.segVal(d.querySelector('#r-st')) || '已通过';
-          sub.aiScore = +d.querySelector('#r-score').value || sub.aiScore;
-          sub.status = st;
-          sub.reviewer = '我';
-          sub.reviewedAt = Date.now();
-          sub.note = d.querySelector('#r-note').value.trim();
-          DB.set('essays', DB.get('essays', []));
-          var logs = DB.get('logs', []);
-          logs.unshift({ at: Date.now(), who: '我', act: st === '已通过' ? '通过' : '退回', target: task.id + ' · ' + s.name, note: '作文复核 · ' + sub.aiScore + ' 分' });
-          DB.set('logs', logs);
-          ADMIN.closeDrawer();
-          ADMIN.toast(st === '已通过' ? '已同步给学生' : '已退回，学生端会看到重写提示');
-          render();
+          var score = +d.querySelector('#r-score').value || sub.aiScore;
+          var note = d.querySelector('#r-note').value.trim();
+          function commitLocal(synced) {
+            sub.aiScore = score;
+            sub.status = st;
+            sub.reviewer = '我';
+            sub.reviewedAt = Date.now();
+            sub.note = note;
+            DB.set('essays', DB.get('essays', []));
+            var logs = DB.get('logs', []);
+            logs.unshift({ at: Date.now(), who: '我', act: st === '已通过' ? '通过' : '退回', target: task.id + ' · ' + s.name, note: '作文复核 · ' + score + ' 分' });
+            DB.set('logs', logs);
+            ADMIN.closeDrawer();
+            ADMIN.toast(synced
+              ? (st === '已通过' ? '已同步给学生' : '已退回，学生端会看到重写提示')
+              : '已本地复核（后端提交列表接口未实现，未同步）');
+            render();
+          }
+          /* 有真实 recordId → 走后端 review（rescore + recomment）；否则仅本地 */
+          if (sub.rid) {
+            ok.disabled = true; ok.textContent = '同步中…';
+            srvReview({ recordId: sub.rid, rescore: score, recomment: note })
+              .then(function () { commitLocal(true); })
+              .catch(function (err) {
+                ok.disabled = false; ok.textContent = '确认并同步给学生';
+                ADMIN.toast('后端复核失败：' + ((err && err.message) || '后端未连通'), 'warn');
+              });
+          } else commitLocal(false);
         });
       }
     });
@@ -371,107 +469,137 @@
     if (x) openSub(x.task, x.sub);
   });
 
-  /* 佳作库事件 */
+  /* 佳作库事件（服务端列表，id = featured 表主键） */
   document.getElementById('feats').addEventListener('click', function (e) {
     var b = e.target.closest('[data-fact]');
     if (!b) return;
-    var fid = b.getAttribute('data-fid');
-    var f = DB.get('featured', []).filter(function (x) { return x.id === fid; })[0];
+    var fid = +b.getAttribute('data-fid');
+    var f = (Array.isArray(SRV_FEATS) ? SRV_FEATS : []).filter(function (x) { return x.id === fid; })[0];
     if (!f) return;
     if (b.getAttribute('data-fact') === 'view') { openFeat(f); return; }
     ADMIN.confirm({
       title: '移出佳作库？', danger: true, ok: '移出',
-      text: '《' + f.title + '》将不再出现在学生端「佳作」位。' +
-            (f.from === 'essay' ? '原始作文提交与批改结果不受影响。' : ''),
+      text: '《' + f.title + '》将不再出现在学生端「佳作」位。',
       onOk: function () {
-        DB.set('featured', DB.get('featured', []).filter(function (x) { return x.id !== fid; }));
-        if (f.from === 'essay' && f.refId) {          /* 同步清掉提交上的入选标记 */
-          DB.get('essays', []).forEach(function (t) {
-            (t.subs || []).forEach(function (s) { if (t.id + '|' + s.sid === f.refId) s.featured = false; });
-          });
-          DB.set('essays', DB.get('essays', []));
-        }
-        ADMIN.toast('已移出佳作库');
-        render();
+        srvFeaturedRemove(f.id).then(function () {
+          ADMIN.toast('已移出佳作库');
+          srvFeatsLoad(function () { render(); });
+        }).catch(function (err) {
+          ADMIN.toast('后端移出失败：' + ((err && err.message) || '后端未连通'), 'warn');
+        });
       }
     });
   });
   document.getElementById('add-feat').addEventListener('click', openFeatAdd);
   document.getElementById('add-feat2').addEventListener('click', openFeatAdd);
 
-  /* ---------- 任务表事件 ---------- */
+  /* ---------- 任务表事件（服务端行：下架/重新发布 = state，删除 = state -1 软删） ---------- */
   document.getElementById('t-rows').addEventListener('click', function (e) {
     var b = e.target.closest('button[data-act]');
     if (!b) return;
     var tr = e.target.closest('tr');
-    var essays = DB.get('essays', []);
-    var t = essays.filter(function (x) { return x.id === tr.getAttribute('data-id'); })[0];
+    var t = (Array.isArray(SRV_ESSAYS) ? SRV_ESSAYS : []).filter(function (x) { return String(x.id) === tr.getAttribute('data-id'); })[0];
     if (!t) return;
     var act = b.getAttribute('data-act');
     if (act === 'pub') {
-      t.published = !t.published;
-      if (t.published && !t.students.length) t.students = students.map(function (s) { return s.id; });
-      DB.set('essays', essays);
-      ADMIN.toast(t.published ? '已发布到「' + (t.students.map(function (id) { return stu(id).name; }).join('、') || '全部学生') + '」' : '已下架');
-      render();
+      var nextState = t.state === 2 ? 1 : 2;            /* 进行中→结束(2)，结束→重新进行(1) */
+      srvState(t.id, nextState).then(function () {
+        ADMIN.toast(nextState === 2 ? '已下架（任务结束）' : '已重新发布');
+        srvEssaysLoad(function () { render(); });
+      }).catch(function (err) {
+        ADMIN.toast('状态更新失败：' + ((err && err.message) || '后端未连通'), 'warn');
+      });
     }
     if (act === 'del') {
       ADMIN.confirm({
         title: '删除作文任务？', danger: true, ok: '删除',
-        text: '「' + t.title + '」及其提交记录将从原型数据中移除。',
-        onOk: function () { DB.set('essays', essays.filter(function (x) { return x.id !== t.id; })); ADMIN.toast('已删除'); render(); }
+        text: '「' + t.title + '」将从后端移除（软删），学生端不再显示。',
+        onOk: function () {
+          srvState(t.id, -1).then(function () {
+            ADMIN.toast('已删除');
+            srvEssaysLoad(function () { render(); });
+          }).catch(function (err) {
+            ADMIN.toast('删除失败：' + ((err && err.message) || '后端未连通'), 'warn');
+          });
+        }
       });
     }
   });
 
-  /* ---------- 新建任务 ---------- */
+  /* ---------- 新建任务：从题库选题 → 发布（后端 publish） ---------- */
   document.getElementById('add').addEventListener('click', function () {
     ADMIN.drawer({
-      title: '新建作文任务',
+      title: '发布作文任务',
       body: '<div class="form-grid">' +
-        '<div class="form-grid two">' +
-          '<div class="field"><label>题目<span class="req">*</span></label><input class="inp" id="n-title" placeholder="如：那一次，我读懂了父亲"></div>' +
-          '<div class="field"><label>科目</label><select class="sel" id="n-subject"><option>语文</option><option>英语</option></select></div>' +
-        '</div>' +
+        '<div class="field"><label>作文题（题库 · 知识点为「作文」的题）<span class="req">*</span></label>' +
+          '<select class="sel" id="n-topic"><option value="">加载题库中…</option></select>' +
+          '<div class="t-sub" id="n-topic-info" style="margin-top:6px">作文题在题库按简答题录入、知识点标「作文」，这里按知识点查询</div></div>' +
         '<div class="form-grid two">' +
           '<div class="field"><label>最少字数 / 词数</label><input class="inp" id="n-min" type="number" value="600"></div>' +
           '<div class="field"><label>截止时间</label><input class="inp" id="n-due" type="datetime-local" step="600"></div>' +
         '</div>' +
-        '<div class="field"><label>写作要求 / 采分点（每行一条）</label>' +
-          '<textarea class="ta" id="n-points">围绕一件事展开&#10;有 2 处以上细节描写&#10;结尾有感悟升华</textarea></div>' +
+        '<div class="field"><label>写作要求 / 采分点（选题后自动带出，可改）</label>' +
+          '<textarea class="ta" id="n-points"></textarea></div>' +
         '<label class="switch"><input type="checkbox" id="n-guide" checked><span class="track"></span>' +
           '<span class="sw-txt">提供写作引导（提纲 + 好词好句），点评先讲结构，分数弱化</span></label>' +
         '</div>',
-      foot: '<button class="btn" data-x="no">取消</button><button class="btn btn-primary" data-x="ok">保存为草稿</button>',
+      foot: '<button class="btn" data-x="no">取消</button><button class="btn btn-primary" data-x="ok">发布给学生</button>',
       onMount: function (d) {
+        var topicSel = d.querySelector('#n-topic');
         var dueEl = d.querySelector('#n-due');
         dueEl.value = defDue();                       /* 默认 3 天后 20:00 */
+
+        /* 拉题库作文题（知识点含「作文」）填下拉；失败时下拉给提示，不阻塞 */
+        srvLoadTopics().then(function (list) {
+          topicSel.innerHTML = '<option value="">请选择作文题</option>' + list.map(function (v, i) {
+            return '<option value="' + i + '">' + E(brief(v.title, 40) + ' · ' + v.subject) + '</option>';
+          }).join('') || '<option value="">题库暂无作文题（请在题库录入时把知识点标为「作文」）</option>';
+        }).catch(function () {
+          topicSel.innerHTML = '<option value="">题库接口未连通</option>';
+        });
+
+        /* 选题 → 带出科目/题干/采分点（采分点来自 scorePoints，按行拆） */
+        topicSel.addEventListener('change', function () {
+          var v = SRV_TOPICS[+topicSel.value];
+          if (!v) return;
+          var pts = (v.scorePoints || '').split(/[\n；;]/).map(function (x) { return x.trim(); }).filter(Boolean);
+          d.querySelector('#n-points').value = pts.join('\n') || (v.analysis || '');
+          d.querySelector('#n-topic-info').innerHTML = '<b>' + E(v.subject) + '</b> · ' + E(brief(v.title, 60));
+        });
+
         d.querySelector('[data-x="no"]').addEventListener('click', ADMIN.closeDrawer);
         d.querySelector('[data-x="ok"]').addEventListener('click', function () {
-          var title = d.querySelector('#n-title').value.trim();
-          if (!title) { ADMIN.toast('请填写题目', 'warn'); return; }
-          if (dueEl.value && new Date(dueEl.value).getTime() < Date.now()) {
+          var v = SRV_TOPICS[+topicSel.value];
+          if (!v || !v.topicId) { ADMIN.toast('请从题库选择一道作文题', 'warn'); return; }
+          if (!dueEl.value) { ADMIN.toast('请选择截止时间', 'warn'); dueEl.focus(); return; }
+          if (new Date(dueEl.value).getTime() < Date.now()) {
             ADMIN.toast('截止时间不能早于现在', 'warn'); dueEl.focus(); return;
           }
-          if (!dueEl.value) { ADMIN.toast('请选择截止时间', 'warn'); dueEl.focus(); return; }
-          var essays = DB.get('essays', []);
-          essays.push({
-            id: 'E-' + (320 + essays.length + Math.floor(Math.random() * 60)),
-            subject: d.querySelector('#n-subject').value, title: title,
-            minWords: +d.querySelector('#n-min').value || 600,
-            due: fmtDue(dueEl.value), dueAt: dueEl.value,
-            published: false, students: [],
-            points: d.querySelector('#n-points').value.split('\n').map(function (x) { return x.trim(); }).filter(Boolean),
-            subs: []
+          var minWords = +d.querySelector('#n-min').value || 600;
+          var enableGuide = d.querySelector('#n-guide').checked ? 1 : 0;
+          /* 后端 due_time 要 'yyyy-MM-dd HH:mm:ss'；datetime-local 是 'yyyy-MM-ddTHH:mm' */
+          var dueStr = dueEl.value.replace('T', ' ') + ':00';
+          var okBtn = d.querySelector('[data-x="ok"]');
+          okBtn.disabled = true; okBtn.textContent = '发布中…';
+
+          srvPublish({
+            problemId: v.topicId, dueTime: dueStr, minWords: minWords,
+            enableGuide: enableGuide, userIds: null        /* null = 全体；指定对象后续扩展 */
+          }).then(function (essayId) {
+            /* publish 幂等成功 → 刷新服务端任务列表（不落本地演示） */
+            ADMIN.closeDrawer(); ADMIN.toast('已发布到后端，学生端「作文」页可见');
+            srvEssaysLoad(function () { render(); });
+          }).catch(function (err) {
+            okBtn.disabled = false; okBtn.textContent = '发布给学生';
+            ADMIN.toast('发布失败：' + ((err && err.message) || '后端未连通'), 'warn');
           });
-          DB.set('essays', essays);
-          ADMIN.closeDrawer(); ADMIN.toast('已保存草稿，点「发布」下发给全部学生'); render();
         });
       }
     });
   });
 
-  render();
+  /* 初始化：进页面先查服务端（任务 + 佳作），回来才渲染 —— 无数据 = 空状态，不加载 seed 演示 */
+  refreshAll();
 })();
 </script>
 </body>

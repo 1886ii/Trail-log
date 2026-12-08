@@ -4,8 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#F5F6F8">
+<link rel="icon" type="image/x-icon" href="favicon.ico">
 <title>任务发布 · 学迹管理端</title>
-<link rel="stylesheet" href="style.css?v=20261021c">
+<link rel="stylesheet" href="style.css?v=20261114c">
 </head>
 <body data-page="tasks" data-title="任务发布" data-sub="单词按遗忘曲线排、题目从题库里挑 · 预览审查后再发布">
 
@@ -23,10 +24,19 @@
               <span class="right">
                 <button class="btn btn-sm" id="ai-sug"></button>
                 <button class="btn btn-sm" id="add-task">添加任务</button>
+                <button class="btn btn-sm" id="pub-scope" title="点击切换发布范围：仅当前学生 / 该管理员关联的全部学生"></button>
                 <button class="btn btn-sm btn-primary" id="publish">发布到学生端</button>
               </span>
             </div>
             <div class="card" style="padding:6px 0" id="list"></div>
+          </section>
+
+          <section class="sec">
+            <div class="sec-title">
+              <span>任务类型</span><span class="count" id="tt-sub"></span>
+              <span class="right"><button class="btn btn-sm" id="tt-add">＋ 新增类型</button></span>
+            </div>
+            <div class="card" id="tt-list" style="padding:10px 12px"></div>
           </section>
 
           <section class="sec">
@@ -36,9 +46,8 @@
             </div>
             <div class="card" id="wbsel"></div>
             <p class="hint">
-              每天背几个新词由<b>学生在用户端自己设定</b>（存在后端），这里只读展示。
-              排程时<b>到期复习优先全给</b>，不够再按词书顺序补新词 —— 点「生成今日词单」看今天的词，
-              审查（可逐词剔除）后再加入任务、发布。
+              点「勾选今日单词」从词书里挑今天要背的词 —— 切换词书时之前勾的会保留，
+              勾好的词就是今天要背的，id 随任务下发；学生端只背这份清单。
             </p>
           </section>
         </div>
@@ -60,21 +69,360 @@
   </div>
 </div>
 
-<script src="demo.js?v=20261021c"></script>
-<script src="admin.js?v=20261021c"></script>
+<script src="demo.js?v=20261114c"></script>
+<script src="admin.js?v=20261114c"></script>
 <script>
 (function () {
   var E = ADMIN.esc, I = ADMIN.icon;
   var sid = ADMIN.currentId();
   var stu = ADMIN.currentStudent();
   var TYPE_NAME = { T1: '选择', T2: '填空', T3: '简答', T4: '材料' };
+
+  /* ================= 任务类型 · 后端 task_type（不通回落本地内置 6 类） =================
+     后端口径：GET /admin/task_type/list → [{id, taskName}]
+               POST /admin/task_type/add {taskName} → {id, taskName}
+               POST /admin/task/publish {date, mode:'one'|'all', userId?, opt}
+               （opt 的 k = task_type.id；mode=one 发当前学生、mode=all 发该管理员关联的全部学生，
+                 一人一天一行 uk(user_id, task_time)，重复发布整包覆盖） */
+  var SRV = { ok: false, types: [] };
+  /* 本地 kind ↔ 后端类型名关键词映射（wrong 排在 practice 前：「错题」含「题」）。
+     映射不上的后端类型照常展示，但发布同步时会跳过并提示。 */
+  /* 录入仅支持这四类（2026-12-02 定）；reading/wrong/generic 只用于旧数据渲染，不再新建 */
+  var SUPPORTED = ['practice', 'calc', 'words', 'essay'];
+  var KIND_KW = [
+    ['wrong',    ['错题']],
+    ['words',    ['单词', '背词']],
+    ['reading',  ['阅读']],
+    ['essay',    ['作文', '写作']],
+    ['calc',     ['计算', '口算']],
+    ['practice', ['题目', '练习', '刷题']]
+  ];
+  function kindOfTypeName(name) {
+    if (!name) return null;
+    for (var i = 0; i < KIND_KW.length; i++) {
+      var kws = KIND_KW[i][1];
+      for (var j = 0; j < kws.length; j++) if (name.indexOf(kws[j]) >= 0) return KIND_KW[i][0];
+    }
+    return null;
+  }
+  function typeIdOfKind(kind) {
+    for (var i = 0; i < SRV.types.length; i++) {
+      if (kindOfTypeName(SRV.types[i].taskName) === kind) return SRV.types[i].id;
+    }
+    return null;
+  }
+  /* 表单类型按钮的 data-val：后端连通一律 '@'+task_type.id（选项即库里的类型，含关键词映射不上的通用型）；
+     离线回落本地 kind。取值时反解：'@id' → 映射 kind 或 generic。 */
+  function kindOfVal(val) {
+    if (val.charAt(0) !== '@') return val;
+    for (var i = 0; i < SRV.types.length; i++) {
+      if (SRV.types[i].id === +val.slice(1)) return kindOfTypeName(SRV.types[i].taskName) || 'generic';
+    }
+    return 'generic';
+  }
+  function tnameOfVal(val) {
+    if (val.charAt(0) !== '@') return null;
+    for (var i = 0; i < SRV.types.length; i++) {
+      if (SRV.types[i].id === +val.slice(1)) return SRV.types[i].taskName;
+    }
+    return null;
+  }
+  function srvTypes() { return ADMIN.api('/admin/task_type/list'); }
+  function srvTypeAdd(name) {
+    return ADMIN.api('/admin/task_type/add', { method: 'POST', body: JSON.stringify({ taskName: name }) });
+  }
+  function srvPublish(p) {
+    return ADMIN.api('/admin/task/publish', { method: 'POST', body: JSON.stringify(p) });
+  }
+  function loadTypes() {
+    return srvTypes().then(function (list) {
+      SRV.ok = true;
+      SRV.types = list || [];
+      /* 题库选题：连通后拉科目元数据 + 默认科目的题（科目切换时重拉）+ 作文题候选 */
+      srvSubjects().then(function (subs) {
+        SRV_SUBJ = subs || [];
+        srvBankLoad('数学');
+      }).catch(function () {});
+      essBankLoad();
+    }).catch(function () {
+      SRV.ok = false;
+      SRV.types = [];
+    });
+  }
+
+  /* ---------- 题库选题（每日题目）：从后端 /admin/problem/list 拉题，失败回落本地 qbank ---------- */
+  var SRV_SUBJ = [];        /* [{id, subjectName}] */
+  var SRV_BANK = [];        /* 后端题（映射成 pkRow 形状） */
+  var SRV_BANK_NAME = null; /* SRV_BANK 对应的科目名 */
+  var PK_DIFF = { 0: '易', 1: '中', 2: '难' };
+  /* 年级编码与词书/用户端同口径：0=不限；1-24=(年级-1)*2+学期序（1=一年级上 … 24=高三下） */
+  var GRADE_NAMES = ['一年级','二年级','三年级','四年级','五年级','六年级','七年级','八年级','九年级','高一','高二','高三'];
+  function gradeLabel(code) {
+    code = +code;
+    if (!code || code < 1 || code > 24) return '不限';
+    return GRADE_NAMES[Math.floor((code - 1) / 2)] + ((code - 1) % 2 === 0 ? '上' : '下');
+  }
+  /* 学生档案 grade 是中文标签 → 映射回编码段（下拉默认跟随学生年级用） */
+  function gradeCodeOf(label) {
+    var s = String(label || '');
+    if (/不限/.test(s)) return '0';
+    if (/初一/.test(s)) return '13';
+    if (/初二/.test(s)) return '15';
+    if (/初三/.test(s)) return '17';
+    if (/小学/.test(s)) return '1';
+    if (/初中/.test(s)) return '13';
+    if (/高一/.test(s)) return '19';
+    if (/高二/.test(s)) return '21';
+    if (/高三/.test(s)) return '23';
+    if (/高中/.test(s)) return '19';
+    var m = s.match(/^([一二三四五六七八九])年级/);
+    if (m) return String(('一二三四五六七八九'.indexOf(m[1])) * 2 + 1);
+    return '';
+  }
+  function srvSubjects() { return ADMIN.api('/admin/subject/list'); }
+  function tCodeOf(typeName) {
+    typeName = typeName || '';
+    if (/选/.test(typeName)) return 'T1';
+    if (/填/.test(typeName)) return 'T2';
+    if (/简|解|问/.test(typeName)) return 'T3';
+    if (/材料|综合|阅读/.test(typeName)) return 'T4';
+    return 'T3';
+  }
+  function bankOfVO(v) {
+    if (!v || v.id == null || !v.problem) return null;
+    return { id: 'S' + v.id, sid: String(v.id), stem: v.problem,
+      type: tCodeOf(v.problemTypeName), tname: v.problemTypeName || '',
+      difficulty: PK_DIFF[v.difficultyLevel] != null ? PK_DIFF[v.difficultyLevel] : '中',
+      kp: v.knowledgeTagName || '', score: v.score || 3,
+      grade: String(v.grade == null ? 0 : v.grade), subject: v.subjectName || '',
+      used: 0, source: '后端' };
+  }
+  function srvBankLoad(subjectName, done) {
+    var sid = null;
+    SRV_SUBJ.some(function (s) { if (s.subjectName === subjectName) { sid = s.id; return true; } return false; });
+    var p = { pageNum: 1, pageSize: 200 };
+    if (sid != null) p.subjectId = sid;
+    ADMIN.api('/admin/problem/list', { method: 'POST', body: JSON.stringify(p) })
+      .then(function (list) {
+        SRV_BANK = (list || []).map(bankOfVO).filter(Boolean);
+        SRV_BANK_NAME = subjectName;
+      })
+      .catch(function () { SRV_BANK = []; SRV_BANK_NAME = null; })
+      .then(function () { if (done) done(); });
+  }
+
+  /* ---------- 知识点类型下拉：后端 /admin/problem/knowledge_tags?subjectId= ----------
+     按当前科目拉标签；科目切换时重拉。缓存 SRV_TAGS_SUBJ 避免重复请求。 */
+  var SRV_TAGS = [];          /* [{id, tagName, subjectId}] */
+  var SRV_TAGS_SUBJ = null;   /* SRV_TAGS 对应的科目名 */
+  var SRV_TAGS_LOADING = false;
+  function srvTagsLoad(subjectName, done) {
+    if (SRV_TAGS_SUBJ === subjectName) { if (done) done(); return; }
+    var sid = null;
+    SRV_SUBJ.some(function (s) { if (s.subjectName === subjectName) { sid = s.id; return true; } return false; });
+    if (sid == null) { SRV_TAGS = []; SRV_TAGS_SUBJ = subjectName; if (done) done(); return; }
+    SRV_TAGS_LOADING = true;
+    ADMIN.api('/admin/problem/knowledge_tags?subjectId=' + sid)
+      .then(function (list) { SRV_TAGS = list || []; SRV_TAGS_SUBJ = subjectName; })
+      .catch(function () { SRV_TAGS = []; SRV_TAGS_SUBJ = subjectName; })
+      .then(function () { SRV_TAGS_LOADING = false; if (done) done(); });
+  }
+  function tagOptions(selected) {
+    var names = [];
+    (SRV_TAGS || []).forEach(function (t) {
+      if (t && t.tagName && names.indexOf(t.tagName) < 0) names.push(t.tagName);
+    });
+    /* 后端没连通/该科目标签为空时，用已拉题库里出现过的 kp 兜底（不阻断筛选） */
+    if (!names.length) {
+      (SRV_BANK || []).forEach(function (q) { if (q.kp && names.indexOf(q.kp) < 0) names.push(q.kp); });
+    }
+    return '<option value="">不限知识点</option>' + names.map(function (g) {
+      return '<option value="' + E(g) + '"' + (selected === g ? ' selected' : '') + '>' + E(g) + '</option>';
+    }).join('');
+  }
+
+  /* ---------- 作文选题（作文任务）：题型仍是简答题，但知识点标签为「作文」的才算作文题 ----------
+     录入端题型不变（简答），靠知识点区分；布置作文按知识点筛，不再把所有简答题当作文。 */
+  var ESS_BANK = null;   /* null=还没拉过；[] =拉过但库里没有「作文」知识点的题 */
+  var ESS_KP = /作文/;   /* 知识点命中规则：标签含「作文」即为作文题（语文/英语作文通用） */
+  function isEssayQ(q) { return !!q && ESS_KP.test(String(q.kp || '')); }
+  function essBankLoad(done) {
+    ADMIN.api('/admin/problem/list', { method: 'POST', body: JSON.stringify({ pageNum: 1, pageSize: 200 }) })
+      .then(function (list) {
+        ESS_BANK = (list || []).map(bankOfVO).filter(isEssayQ);
+      })
+      .catch(function () { ESS_BANK = []; })
+      .then(function () { if (done) done(); });
+  }
+  function essList() {
+    if (SRV.ok) return ESS_BANK || [];
+    return DB.get('qbank', []).filter(function (q) { return q.status === 'approved' && isEssayQ(q); });
+  }
+
+  /* ---------- 已发布作文（essay 表）：GET /admin/essay/list ----------
+     作文页（essays.html）发布的任务都在 essay 表里；每日任务布置作文时
+     可直接选一篇已发布的作文（不再重复入题库），保存时 publish 幂等改截止时间。 */
+  var ESS_PUBS = null;   /* null=还没拉过；[] =拉过但 essay 表没任务 */
+  function srvEssayLoad(done) {
+    ADMIN.api('/admin/essay/list')
+      .then(function (list) { ESS_PUBS = list || []; })
+      .catch(function () { ESS_PUBS = []; })
+      .then(function () { if (done) done(); });
+  }
+  function pubOptionsHTML(picked) {
+    if (SRV.ok && ESS_PUBS === null) return '<option value="">作文任务加载中…</option>';
+    var list = ESS_PUBS || [];
+    if (!list.length) return '<option value="">作文任务表还没有任务 · 先在「作文批改」页发布，或切回题库选题</option>';
+    return '<option value="">— 选择已发布的作文 —</option>' + list.map(function (e) {
+      var text = String(e.title || '').replace(/<[^>]+>/g, '');
+      var label = (e.subjectName ? '[' + e.subjectName + '] ' : '') +
+        text.slice(0, 26) + (text.length > 26 ? '…' : '') +
+        ' · #' + e.id + (e.state === 2 ? '（已结束）' : '（进行中）');
+      return '<option value="' + E(String(e.id)) + '"' + (picked === String(e.id) ? ' selected' : '') + '>' + E(label) + '</option>';
+    }).join('');
+  }
+  function essOptionsHTML(picked) {
+    if (SRV.ok && ESS_BANK === null) return '<option value="">题库加载中…</option>';
+    var list = essList();
+    if (SRV.ok && !list.length) return '<option value="">题库里没有知识点为「作文」的题 · 可切换为当场布置</option>';
+    return '<option value="">— 请选择作文题 —</option>' + list.map(function (q) {
+      var text = ADMIN.mathPlain(q.stem);
+      var label = (q.subject ? '[' + q.subject + '] ' : '') + text.slice(0, 28) + (text.length > 28 ? '…' : '');
+      return '<option value="' + E(q.id) + '"' + (picked && picked === q.id ? ' selected' : '') + '>' + E(label) + '</option>';
+    }).join('');
+  }
+  function renderTypes() {
+    var box = document.getElementById('tt-list');
+    var sub = document.getElementById('tt-sub');
+    if (!SRV.types.length) {
+      sub.textContent = '· 后端未连通 · 内置 6 类';
+      box.innerHTML = Object.keys(KIND).map(function (k) {
+        return '<span class="chip line" style="margin:3px 8px 3px 0">' + E(KIND[k].label) + '</span>';
+      }).join('') + '<span class="muted" style="font-size:12px">启动后端后自动切换为库里的类型清单</span>';
+      return;
+    }
+    sub.textContent = '· ' + SRV.types.length + ' 类（来自后端）';
+    box.innerHTML = SRV.types.map(function (t) {
+      var mapped = kindOfTypeName(t.taskName);
+      return '<span class="chip line" style="margin:3px 8px 3px 0">' + E(t.taskName) +
+        '<b style="margin-left:6px;opacity:.55">#' + t.id + '</b>' +
+        (mapped ? '' : '<span class="chip warn" style="margin-left:6px" title="名字不含内置关键词，发布同步时会跳过这类任务">未映射</span>') +
+      '</span>';
+    }).join('');
+  }
+
+  document.getElementById('tt-add').addEventListener('click', function () {
+    ADMIN.drawer({
+      title: '新增任务类型',
+      body: '<div class="field"><label>类型名称<span class="req">*</span></label>' +
+        '<input class="inp" id="tt-name" placeholder="如：每日口算 / 古诗背诵">' +
+        '<div class="hint">名称里带上「题目 / 单词 / 阅读 / 作文 / 计算 / 错题」等词，' +
+        '发布时才能自动对应到本地任务项。</div></div>',
+      foot: '<button class="btn" data-x="no">取消</button>' +
+            '<button class="btn btn-primary" data-x="ok">创建</button>',
+      onMount: function (d) {
+        var nameEl = d.querySelector('#tt-name');
+        nameEl.focus();
+        d.querySelector('[data-x="no"]').addEventListener('click', ADMIN.closeDrawer);
+        d.querySelector('[data-x="ok"]').addEventListener('click', function () {
+          var name = nameEl.value.trim();
+          if (!name) { ADMIN.toast('请填写类型名称', 'warn'); return; }
+          if (!SRV.ok) { ADMIN.toast('后端未连通，暂时不能新增类型', 'warn'); return; }
+          srvTypeAdd(name).then(function (vo) {
+            if (vo && vo.id != null && !SRV.types.filter(function (t) { return t.id === vo.id; })[0]) {
+              SRV.types.push(vo);
+            }
+            ADMIN.closeDrawer();
+            ADMIN.toast('已创建类型「' + (vo && vo.taskName || name) + '」#' + (vo && vo.id));
+            renderTypes();
+          }).catch(function (err) {
+            ADMIN.toast('创建失败（' + ((err && err.message) || err) + '）', 'warn');
+          });
+        });
+      }
+    });
+  });
+
+  /* 发布后同步（fire-and-forget）：opt 的 k = task_type.id（名字关键词映射本地 kind）。
+     前置条件：后端连通 + 学生建档存了后端 id（stu.uid）。缺任一只存本地，不阻断。 */
+  /* 发布范围：'one' 只发当前学生 / 'all' 发给该管理员关联的全部学生（后端 /admin/task/publish 两种模式） */
+  var PUB_SCOPE = 'one';
+  function syncPublish(t) {
+    if (!SRV.ok) { ADMIN.toast('后端未连通 · 任务只存本地（连通后保存/发布会自动同步）', 'warn'); return; }
+    if (PUB_SCOPE === 'one' && (!stu || !/^\d+$/.test(String(stu.uid || '')))) {
+      ADMIN.toast('当前学生没有数据库账号（右上角列表仍是本地缓存），本次只存本地', 'warn'); return;
+    }
+    var opt = {}, miss = [];
+    (t.items || []).forEach(function (it) {
+      var tid = it.tid != null ? it.tid : typeIdOfKind(it.kind);   /* 表单存下的后端 id 优先，旧任务走关键词映射 */
+      if (tid == null) { miss.push(it.title); return; }
+      var n = 1;
+      if (it.opt) {
+        if (it.opt.n) n = it.opt.n;
+        else if (it.opt.words) n = it.opt.words.length;
+        else if (it.opt.plan) n = (it.opt.plan.fresh || []).length + (it.opt.plan.due || []).length;
+        else if (it.opt.qids) n = it.opt.qids.length;
+      }
+      opt[tid] = { tid: tid, count: n || 1, kind: it.kind, title: it.title, subject: it.subject || '',
+                   kp: it.kp || '', detail: it.detail || '', minutes: it.minutes || 0,
+                   due: it.due || '', note: it.note || '', done: false, opt: it.opt || {} };
+    });
+    /* 空整包也是有效同步：全部移除后 opt={} → 后端清空当天任务（学生端回到空状态）；
+       只有「有任务但全部映射失败」才跳过 */
+    if (!Object.keys(opt).length && (t.items || []).length) {
+      if (miss.length) ADMIN.toast('任务类型未映射到后端（' + miss.join('、') + '），本次只存本地', 'warn');
+      return;
+    }
+    srvPublish({ date: t.date, mode: PUB_SCOPE, userId: (PUB_SCOPE === 'one' && stu) ? stu.uid : null, opt: opt })
+      .then(function (res) {
+        var n = res && res.published;   /* ADMIN.api 已解包 body.data → res 就是 TaskPublishVO */
+        ADMIN.toast('已同步后端任务表（' + (n != null ? '发给 ' + n + ' 个学生' : '完成') + '）' +
+          (miss.length ? '，跳过未映射：' + miss.join('、') : ''));
+      })
+      .catch(function (err) {
+        ADMIN.toast('后端同步失败（' + ((err && err.message) || err) + '），已存本地', 'warn');
+      });
+
+    /* 作文任务（题库题）同步进 essay 表：学生端作文列表/详情/提交全部读 essay 表
+       （/user/essay/list → EssayService.myTasks），只写 task.opt 的话学生端
+       「作文」页根本看不到这篇作文 —— 写作页拿不到 essayId，查询/提交都不会发。
+       POST /admin/essay/publish 一题一任务幂等（uk_essay_problem），重复保存=改截止时间。 */
+    var essayIt = null;
+    (t.items || []).forEach(function (it) {
+      if (it.kind === 'essay' && it.opt && it.opt.pid &&
+          /^\d+$/.test(String(it.opt.pid).replace(/^S/, ''))) essayIt = it;
+    });
+    if (essayIt) {
+      var essayBody = {
+        problemId: +String(essayIt.opt.pid).replace(/^S/, ''),
+        dueTime: essayIt.opt.dueAt || '',           /* datetime-local 'YYYY-MM-DDTHH:mm'，后端 parseDue 兼容 */
+        minWords: 0,
+        enableGuide: 1,
+        userIds: (PUB_SCOPE === 'one' && stu) ? [stu.uid] : null   /* null=全体 */
+      };
+      ADMIN.api('/admin/essay/publish', { method: 'POST', body: JSON.stringify(essayBody) })
+        .then(function (essayId) {
+          if (essayId != null) { essayIt.opt.essayRowId = essayId; save(t); }   /* 记行 id，移除时连动结束 */
+          ADMIN.toast('作文已入作文任务表（essay #' + essayId + '）· 学生端「作文」页可见');
+        })
+        .catch(function (err) {
+          ADMIN.toast('作文入库失败（' + ((err && err.message) || err) + '）· 学生端「作文」页看不到本篇', 'warn');
+        });
+    } else if ((t.items || []).some(function (it) {
+      return it.kind === 'essay' && it.opt && it.opt.src === 'self';
+    })) {
+      ADMIN.toast('当场布置的作文（无题库题）暂只随每日任务展示，不入作文任务表', 'warn');
+    }
+  }
+
   var KIND = {
     practice: { label: '每日题目', ico: 'check' },
     words:    { label: '必备单词', ico: 'abc' },
     reading:  { label: '阅读任务', ico: 'book' },
     essay:    { label: '作文',     ico: 'pen' },
     calc:     { label: '每日计算', ico: 'target' },
-    wrong:    { label: '错题复习', ico: 'refresh' }
+    wrong:    { label: '错题复习', ico: 'refresh' },
+    generic:  { label: '通用任务', ico: 'check' }   /* 后端关键词映射不上的类型走通用表单 */
   };
   /* 类型 → 默认科目 / 默认用时（切类型时跟着变，可手动改） */
   var DEF = {
@@ -83,16 +431,77 @@
     reading:  { subject: '语文', min: 20 },
     essay:    { subject: '语文', min: 30 },
     calc:     { subject: '数学', min: 15 },
-    wrong:    { subject: '数学', min: 10 }
+    wrong:    { subject: '数学', min: 10 },
+    generic:  { subject: '语文', min: 15 }
   };
   var SUBJECTS = ['数学', '语文', '英语', '物理', '化学', '生物', '历史', '道法', '地理'];
-  var GRADES = ['初一', '初二', '初三', '不限'];
+  /* 科目下拉真源：后端连通且已拉到 /admin/subject/list → 用数据库科目；否则回退本地九科常量 */
+  function subjectList() {
+    if (SRV.ok && SRV_SUBJ && SRV_SUBJ.length) {
+      var names = SRV_SUBJ.map(function (s) { return s.subjectName; }).filter(Boolean);
+      if (names.length) return names;
+    }
+    return SUBJECTS;
+  }
+  function subjectOptions(selected) {
+    return subjectList().map(function (g) {
+      return '<option' + ((selected === g) ? ' selected' : '') + '>' + E(g) + '</option>';
+    }).join('');
+  }
+  /* 年级下拉：0=不限 + 1-24 全学段（与词书/用户端同编码），value=编码、显示=中文 */
+  var GRADES = [{ v: '0', t: '不限' }];
+  for (var gi = 1; gi <= 24; gi++) GRADES.push({ v: String(gi), t: gradeLabel(gi) });
   var genSeq = Date.now() % 1000000;
 
   /* ================= 基础 ================= */
-  function data() { return DB.get('tasks', {})[sid] || { date: ADMIN.today(), published: false, items: [] }; }
-  function save(t) { var all = DB.get('tasks', {}); all[sid] = t; DB.set('tasks', all); }
+  /* 今天日期门禁：本地缓存的旧任务（date != 今天）一律不当今日任务显示。
+     进页面先查后端当天任务（loadTask），后端没发布/没连通时才用本地「今天」的草稿。 */
+  function blankToday() { return { date: ADMIN.today(), published: false, items: [] }; }
+  function data() {
+    var t = DB.get('tasks', {})[sid];
+    return (t && t.date === ADMIN.today()) ? t : blankToday();
+  }
+  function save(t) { t.date = ADMIN.today(); var all = DB.get('tasks', {}); all[sid] = t; DB.set('tasks', all); }
   function wordsItem(t) { return (t.items || []).filter(function (x) { return x.kind === 'words'; })[0] || null; }
+
+  /* ---------- 进页面先查后端当天任务（管理端 /admin/task/today?userId=） ----------
+     后端连通 → 有任务就用服务端结果覆盖本地（服务端为真源）；没发布 → 空草稿，不显示旧任务。
+     后端没连通 / 学生没有数据库账号（uid 非数字）→ 回落本地「今天」草稿（已过日期门禁）。 */
+  function srvToday(userId) { return ADMIN.api('/admin/task/today?userId=' + encodeURIComponent(userId)); }
+  /* 后端 TaskVO.items（opt[tid] 的值：{tid,count,kind,title,subject,kp,detail,minutes,due,note,done,opt}）
+     → 本地任务行结构，字段对齐 openForm/syncPublish 的消费口径。 */
+  function voItemToLocal(v, i) {
+    v = v || {};
+    var tid = v.tid != null ? +v.tid : null;
+    var kind = v.kind || (tid != null ? (kindOfVal('@' + tid) || 'generic') : 'generic');
+    var n = +(v.count || 0);
+    return {
+      id: 's' + (tid != null ? tid : i),
+      tid: tid, kind: kind, title: v.title || KIND[kind].label,
+      subject: v.subject || '', kp: v.kp || '', detail: v.detail || '', note: v.note || '',
+      minutes: +(v.minutes || 0), due: v.due || '', done: !!v.done,
+      opt: v.opt || {}, count: n
+    };
+  }
+  function applySrvTask(vo) {
+    var items = (vo && vo.items || []).map(voItemToLocal).filter(Boolean);
+    /* 服务端有当天任务 → 覆盖本地；已发布标记来自「有任务」本身 */
+    save({ date: ADMIN.today(), published: true, items: items });
+  }
+  var taskLoaded = false;
+  function loadTask() {
+    var uid = stu && stu.uid;
+    if (!SRV.ok || !uid || !/^\d+$/.test(String(uid))) { render(); return Promise.resolve(); }
+    return srvToday(uid).then(function (vo) {
+      if (vo && vo.items && vo.items.length) applySrvTask(vo);
+      /* vo=null（后端明确今天没发布）→ 保持空白今日草稿，不显示旧缓存 */
+      taskLoaded = true;
+      render();
+    }).catch(function () {
+      /* 没连通：本地今日草稿兜底（data() 已做日期门禁），不显示旧任务 */
+      render();
+    });
+  }
 
   function wbAll() { return DB.get('wordbooks', []); }
   function wbById(id) { return wbAll().filter(function (b) { return b.id === id; })[0] || null; }
@@ -110,11 +519,6 @@
   }
   function wordById(id) { return wmap()[id] || null; }
   function wordsOfBook(id) { return DB.get('words', []).filter(function (w) { return w.book === id; }); }
-  function unitsOfWb(b) {
-    var out = (b.units || []).slice();
-    wordsOfBook(b.id).forEach(function (w) { if (w.unit && out.indexOf(w.unit) < 0) out.push(w.unit); });
-    return out;
-  }
   /* 每天背几个新词：学生在用户端自己设，后端存；这里只读 */
   function perDayOf() { return (stu && stu.wordPerDay) || 8; }
 
@@ -199,6 +603,52 @@
   /* ================= 单词任务（词书 + 进度 + 复习曲线） ================= */
   var wbSel = '';
 
+  /* 手动勾选的今日单词：跨词书保留。key=词id，value=快照 {id,w,mean,phon}。
+     切词书只重画列表，不清空这里；编辑任务时从 opt.words 回填。 */
+  var wordPick = {};
+  function wpKey(id) { return String(id); }
+  function wpAdd(idOrSnap) {
+    var snap = (idOrSnap && typeof idOrSnap === 'object')
+      ? idOrSnap
+      : wordById(idOrSnap);
+    if (!snap) return;
+    wordPick[wpKey(snap.id)] = {
+      id: snap.id, w: snap.w, mean: snap.mean || '', phon: snap.phon || ''
+    };
+  }
+  function wpRowsHTML(bookId) {
+    var ws = wordsOfBook(bookId);
+    if (!ws.length) return emptyBox('这本书还没有词条', '去「单词表」给《' + E((wbById(bookId) || {}).name || '') + '》录词');
+    return ws.map(function (w) {
+      var on = !!wordPick[wpKey(w.id)];
+      return '<label class="wp-row' + (on ? ' on' : '') + '">' +
+        '<input type="checkbox" data-wid="' + E(w.id) + '"' + (on ? ' checked' : '') + '>' +
+        '<span class="wp-word">' + E(w.w) + (w.phon ? ' <em>' + E(w.phon) + '</em>' : '') + '</span>' +
+        '<span class="wp-mean">' + E(String(w.mean || '').slice(0, 30)) + '</span>' +
+        '<span class="chip">' + E(w.unit || '未分单元') + '</span>' +
+      '</label>';
+    }).join('');
+  }
+  function wpChosenHTML() {
+    var arr = Object.keys(wordPick).map(function (k) { return wordPick[k]; });
+    if (!arr.length) return '<div class="muted" style="font-size:12px;padding:4px 0">还没勾选 —— 从上面的词书里点选，切换词书已选的会保留</div>';
+    return arr.map(function (w) {
+      return '<span class="wp-chip">' + E(w.w) +
+        '<button type="button" data-wpdel="' + E(w.id) + '" title="移除">×</button></span>';
+    }).join('');
+  }
+  function renderWordPickUI(d) {
+    var sel = d.querySelector('#f-wb');
+    var list = d.querySelector('#f-wplist');
+    var chosen = d.querySelector('#f-wpchosen');
+    var cnt = d.querySelector('#f-wp-cnt');
+    if (!sel || !list) return;
+    list.innerHTML = wpRowsHTML(sel.value);
+    if (chosen) chosen.innerHTML = wpChosenHTML();
+    var n = Object.keys(wordPick).length;
+    if (cnt) cnt.textContent = '· 已选 ' + n + ' 词';
+  }
+
   function renderWb() {
     var all = wbAll(), bs = pubWbs();
     document.getElementById('wb-sub').textContent = '· ' + bs.length + ' 本已上架 / 共 ' + all.length + ' 本';
@@ -213,11 +663,11 @@
     var plan = DB.wordPlan({ bookId: b.id, perDay: per });
     var st = plan.stat;
     var cur = wordsItem(data());
-    var curHere = cur && cur.opt && cur.opt.wb === b.id && cur.opt.plan;
+    var curHere = cur && cur.opt && cur.opt.words && cur.opt.words.length;
 
     if (!st.total) {
       box.innerHTML = '<div class="wb-top">' + wbSelectHTML(bs, b.id) + '</div>' +
-        emptyBox('这本书还没有词条', '去「单词表」给《' + b.name + '》录入单词，排程才有数据可用');
+        emptyBox('这本书还没有词条', '去「单词表」给《' + b.name + '》录入单词，才能勾选');
       return;
     }
 
@@ -228,15 +678,14 @@
 
     box.innerHTML =
       '<div class="wb-top">' + wbSelectHTML(bs, b.id) +
-        '<span class="chip line" title="每天背几个新词由学生在用户端自己设定，这里只读">学生设定 · 每天 <b>' + per + '</b> 词</span>' +
+        '<span class="chip line" title="此词书已收录的词条数">本书 <b>' + st.total + '</b> 词可选</span>' +
         '<button class="btn btn-primary btn-sm" data-gen="1" style="margin-left:auto">' +
-          (curHere ? '重新生成今日词单' : '生成今日词单') + '</button>' +
+          (curHere ? '重新勾选今日单词' : '勾选今日单词') + '</button>' +
       '</div>' +
 
       (curHere ? '<div class="wb-cur">' +
         '<span class="chip ok">今天已配</span>' +
-        '<span>新学 <b>' + (cur.opt.plan.fresh || []).length + '</b> · 复习 <b>' + (cur.opt.plan.due || []).length +
-        '</b> · 共 <b>' + ((cur.opt.plan.fresh || []).length + (cur.opt.plan.due || []).length) + '</b> 词</span>' +
+        '<span>已勾 <b>' + cur.opt.words.length + '</b> 词（id 随任务下发）</span>' +
         '<span class="muted">' + E(cur.detail || '') + '</span>' +
       '</div>' : '') +
 
@@ -275,118 +724,86 @@
     }).join('') + '</select>';
   }
 
-  /* ---------- 今日词单 · 预览抽屉 ---------- */
+  /* ---------- 今日单词 · 手动勾选抽屉（词书下拉 + 勾选 + 跨书保留 + 存 id） ---------- */
   function openPlanDrawer(bookId) {
-    var b = wbById(bookId);
-    if (!b) return;
-    var per = perDayOf();
-    var S = { fresh: [], due: [], freshTotal: 0 };
-
-    function replan() {
-      var p = DB.wordPlan({ bookId: bookId, perDay: per });
-      S.fresh = p.fresh.slice(0, per).map(function (w) { return w.id; });
-      S.due = p.due.map(function (w) { return w.id; });
-      S.freshTotal = p.freshTotal;
-      return p;
-    }
-    var plan0 = replan();
-
-    function wdRow(id, isNew) {
-      var w = wordById(id);
-      if (!w) return '';
-      var lvChip = '';
-      if (!isNew) {
-        var gap = DB.ebb[Math.min(w.lv, 6) - 1] || 0;
-        lvChip = '<span class="chip brand">第 ' + w.lv + ' 轮 · 隔 ' + gap + ' 天</span>' +
-                 '<span class="chip">上次 ' + Math.round((w.right || 0) * 100) + '%</span>';
-      }
-      return '<div class="wd-row">' +
-        '<div class="wd-main">' +
-          '<div class="wd-w">' + E(w.w) + ' <span class="mono">' + E(w.phon || '') + '</span>' +
-            (isNew ? '<span class="chip line">新词</span>' : '') + '</div>' +
-          '<div class="wd-m">' + E(w.mean || '') + '</div>' +
-        '</div>' +
-        '<span class="chip">' + E(w.unit || '未分单元') + '</span>' +
-        lvChip +
-        '<button type="button" class="wd-x" data-drop="' + E(id) + '" data-pool="' + (isNew ? 'fresh' : 'due') +
-          '" title="今天先不背这个">' + I('x') + '</button>' +
-      '</div>';
+    var bs = pubWbs();
+    if (!bs.length) { ADMIN.toast('还没有已上架的词书', 'warn'); return; }
+    if (!bs.some(function (x2) { return x2.id === bookId; })) bookId = bs[0].id;
+    var cur = wordsItem(data());
+    /* 编辑已有单词任务 → 回填已选快照；否则沿用当前 wordPick（跨词书累加） */
+    if (cur && cur.opt && cur.opt.words && !Object.keys(wordPick).length) {
+      cur.opt.words.forEach(function (w) { if (w && w.id != null) wpAdd(w); });
     }
 
     var d = ADMIN.drawer({
-      title: '今日词单 · ' + b.name,
+      title: '勾选今日单词',
       wide: true,
-      body: '<div id="plan-body"></div>',
-      foot: '<span class="muted" id="plan-note" style="margin-right:auto"></span>' +
-            '<button class="btn btn-sm" data-x="reset">重置</button>' +
+      body: '<div class="field"><label>① 选词书 <span class="muted">（切换词书，之前勾的词会保留）</span></label>' +
+              '<select class="sel" id="pd-book">' + bs.map(function (x2) {
+                return '<option value="' + x2.id + '"' + (x2.id === bookId ? ' selected' : '') + '>' +
+                  E(x2.name) + '（' + wordsOfBook(x2.id).length + ' 词）</option>';
+              }).join('') + '</select></div>' +
+            '<div class="field"><label>② 勾选今天要背的单词 <span class="muted" id="pd-cnt"></span></label>' +
+              '<div class="wp-list" id="pd-list"></div></div>' +
+            '<div class="field"><label>今日已选 <span class="muted">（可跨词书累加，点 × 移除）</span></label>' +
+              '<div class="wp-chosen" id="pd-chosen"></div></div>',
+      foot: '<span class="muted" style="margin-right:auto">勾好的单词 id 随任务下发，学生端只背这份清单</span>' +
+            '<button class="btn btn-sm" data-x="cancel">取消</button>' +
             '<button class="btn btn-primary" data-x="ok">确认加入今日任务</button>',
       onMount: function (d) {
         function paint() {
-          var fN = S.fresh.length, dN = S.due.length, tot = fN + dN;
-          var mins = Math.max(3, Math.round(tot * 0.5));
-          document.getElementById('plan-note').textContent = '排程依据：到期复习优先，剩余补新词';
-          d.querySelector('#plan-body').innerHTML =
-            '<div class="plan-sum">' +
-              '<div class="pn"><b>' + fN + '</b><span>新学</span></div>' +
-              '<div class="pn"><b>' + dN + '</b><span>复习</span></div>' +
-              '<div class="pn"><b>' + tot + '</b><span>合计词数</span></div>' +
-              '<div class="pn"><b>' + mins + '</b><span>预计分钟</span></div>' +
-            '</div>' +
-            '<div class="plan-sec">' +
-              '<div class="plan-h">新学 <b>' + fN + '</b> 个' +
-                '<span class="muted">· 按词书顺序往下推，剩余未学 ' + Math.max(0, S.freshTotal - fN) + ' 个</span></div>' +
-              (fN ? S.fresh.map(function (id) { return wdRow(id, true); }).join('')
-                  : '<div class="plan-empty">新词已全部剔除 —— 今天只做复习</div>') +
-            '</div>' +
-            '<div class="plan-sec">' +
-              '<div class="plan-h">复习 <b>' + dN + '</b> 个' +
-                '<span class="muted">· 按到期先后排，越靠前越急（含逾期的）</span></div>' +
-              (dN ? S.due.map(function (id) { return wdRow(id, false); }).join('')
-                  : '<div class="plan-empty">今天没有到期的旧词</div>') +
-            '</div>';
+          var sel = d.querySelector('#pd-book');
+          d.querySelector('#pd-list').innerHTML = wpRowsHTML(sel.value);
+          d.querySelector('#pd-chosen').innerHTML = wpChosenHTML();
+          var n = Object.keys(wordPick).length;
+          d.querySelector('#pd-cnt').textContent = '· 已选 ' + n + ' 词';
           var ok = d.querySelector('[data-x="ok"]');
-          ok.disabled = !tot;
-          ok.textContent = tot ? '确认加入今日任务（' + tot + ' 词）' : '今天没有要背的词';
+          ok.disabled = !n;
+          ok.textContent = n ? '确认加入今日任务（' + n + ' 词）' : '请至少勾选一个单词';
         }
-
-        d.querySelector('#plan-body').addEventListener('click', function (e) {
-          var x = e.target.closest('[data-drop]');
-          if (!x) return;
-          var id = x.getAttribute('data-drop');
-          var pool = x.getAttribute('data-pool') === 'fresh' ? S.fresh : S.due;
-          var i = pool.indexOf(id);
-          if (i >= 0) pool.splice(i, 1);
+        d.querySelector('#pd-book').addEventListener('change', paint);   /* 切书只重画，wordPick 不清空 */
+        d.querySelector('#pd-list').addEventListener('change', function (e) {
+          var cb = e.target.closest('[data-wid]');
+          if (!cb) return;
+          if (cb.checked) wpAdd(cb.getAttribute('data-wid'));
+          else delete wordPick[wpKey(cb.getAttribute('data-wid'))];
+          var row = cb.closest('.wp-row'); if (row) row.classList.toggle('on', cb.checked);
           paint();
         });
-
-        d.querySelector('[data-x="reset"]').addEventListener('click', function () { replan(); paint(); ADMIN.toast('已重置为系统的排程结果'); });
-
+        d.querySelector('#pd-chosen').addEventListener('click', function (e) {
+          var x2 = e.target.closest('[data-wpdel]');
+          if (!x2) return;
+          delete wordPick[wpKey(x2.getAttribute('data-wpdel'))];
+          paint();
+        });
+        d.querySelector('[data-x="cancel"]').addEventListener('click', ADMIN.closeDrawer);
         d.querySelector('[data-x="ok"]').addEventListener('click', function () {
+          var picked = Object.keys(wordPick).map(function (k) { return wordPick[k]; });
+          if (!picked.length) return;
+          var bk = wbById(d.querySelector('#pd-book').value) || bs[0];
           var t = data();
           var idx = -1;
           t.items.forEach(function (x, i) { if (x.kind === 'words') idx = i; });
           var old = idx >= 0 ? t.items[idx] : null;
-          var fN = S.fresh.length, dN = S.due.length;
           var rec = {
             id: old ? old.id : 't' + Date.now(),
             kind: 'words', title: '每日必备单词', subject: '英语',
-            kp: b.name + ' · 整本推进',
-            detail: '新学 ' + fN + ' · 复习 ' + dN + ' · 按遗忘曲线排',
-            minutes: Math.max(3, Math.round((fN + dN) * 0.5)),
+            kp: bk.name + ' · 勾选 ' + picked.length + ' 词',
+            detail: '今日 ' + picked.length + ' 词 · 默写全对记完成',
+            minutes: Math.max(3, Math.round(picked.length * 0.5)),
             done: old ? old.done : false,
             opt: {
-              wb: b.id, wbName: b.name, unit: '', units: [],
-              perDay: per, grade: b.grade || (stu ? stu.grade : ''),
-              n: fN + dN, plan: { fresh: S.fresh.slice(), due: S.due.slice() }
+              wb: bk.id, wbName: bk.name, unit: '', units: [],
+              wordIds: picked.map(function (w) { return w.id; }), words: picked, n: picked.length,
+              grade: bk.grade || (stu ? stu.grade : '')
             }
           };
           if (idx >= 0) t.items[idx] = rec; else t.items.push(rec);
           save(t);
           ADMIN.closeDrawer();
-          ADMIN.toast('已加入今日任务：新学 ' + fN + ' + 复习 ' + dN) ;
+          ADMIN.toast('已加入今日任务：' + picked.length + ' 词（id 随任务下发）');
           render();
         });
-
         paint();
       }
     });
@@ -399,20 +816,24 @@
   function pkHTML(kind, x) {
     x = x || {};
     var o = x.opt || {};
+    /* 计算题天然是数学：不渲染科目下拉，固定按「数学」拉题库/筛选 */
+    var calc = (kind === 'calc');
     var subject = x.kind ? x.subject : DEF[kind].subject;
-    var grade = o.grade || (stu ? stu.grade : '初三');
+    /* 年级筛选值统一为编码：任务快照优先（旧任务中文兼容），缺省 0 不限（新建看全部题） */
+    var grade = o.grade != null ? (gradeCodeOf(o.grade) || String(o.grade)) : '0';
     /* 搜索框只回填「上次筛过的词」，不要在编辑时把任务知识点塞进去
        —— 否则重新打开任务，已选但不含该关键词的题会被筛掉 */
     var kw = o.kw || '';
+    var kt = o.kt || '';
     return '<div class="pk" id="pk">' +
       '<div class="pk-bar">' +
-        '<select class="sel" id="f-subject">' + SUBJECTS.map(function (g) {
-          return '<option' + (subject === g ? ' selected' : '') + '>' + g + '</option>';
-        }).join('') + '</select>' +
+        (calc ? '<span class="chip brand" title="计算题固定为数学，无需选科目">数学</span>'
+              : '<select class="sel" id="f-subject">' + subjectOptions(subject) + '</select>') +
         '<select class="sel" id="pk-grade">' + GRADES.map(function (g) {
-          return '<option' + (grade === g ? ' selected' : '') + '>' + g + '</option>';
+          return '<option value="' + g.v + '"' + (grade === g.v ? ' selected' : '') + '>' + g.t + '</option>';
         }).join('') + '</select>' +
-        '<input class="inp" id="pk-kw" value="' + E(kw) + '" placeholder="按知识点关键词筛">' +
+        '<select class="sel" id="pk-kt" title="按知识点类型筛选">' + tagOptions(kt) + '</select>' +
+        '<input class="inp" id="pk-kw" value="' + E(kw) + '" placeholder="按题干关键词筛">' +
         '<button type="button" class="btn btn-sm" id="pk-ai">' + I('sparkle') + ' AI 出题</button>' +
       '</div>' +
       '<div class="pk-gen" id="pk-gen" hidden>' +
@@ -439,23 +860,44 @@
       '</div>' +
       '<div class="pk-sum" id="pk-sum"></div>' +
       '<div class="pk-list" id="pk-list"></div>' +
-      (kind === 'calc' ? '<div class="field" style="margin-top:12px"><label>提交方式</label><div class="seg" id="f-sub">' +
-        ['拍照上传', '直接作答'].map(function (v) {
-          return '<button type="button" data-val="' + v + '" class="' + ((o.submit || '拍照上传') === v ? 'on' : '') + '">' + v + '</button>';
-        }).join('') + '</div></div>' : '') +
     '</div>';
   }
 
   function mountPK(d, kind, x) {
     var o = (x && x.opt) || {};
-    PK = { sel: {}, gens: [], subject: d.querySelector('#f-subject').value, grade: d.querySelector('#pk-grade').value, kw: (d.querySelector('#pk-kw').value || '').trim() };
-    (o.qids || []).forEach(function (id) { PK.sel[id] = 1; });
+    /* calc 无科目下拉（固定数学）；practice 从下拉读 */
+    var subEl = d.querySelector('#f-subject');
+    var ktEl = d.querySelector('#pk-kt');
+    PK = { sel: {}, picked: {}, gens: [], subject: subEl ? subEl.value : '数学',
+           grade: d.querySelector('#pk-grade').value,
+           kt: ktEl ? ktEl.value : '', kw: (d.querySelector('#pk-kw').value || '').trim() };
+    /* 发布时 qids 存的是后端数字主键（学生端只认纯数字），编辑重开要把数字
+       还原成选题器 key 'S'+id —— 回显/by_ids/勾选匹配都按这个 key 走；
+       旧任务里带 'S' 前缀的直接用；其余（AI pool 的 _n 等）原样保留 */
+    (o.qids || []).forEach(function (id) {
+      var key = String(id);
+      if (/^\d+$/.test(key)) key = 'S' + key;
+      PK.sel[key] = 1;
+    });
     (o.pool || []).forEach(function (q) { PK.gens.push(q); PK.sel[q.id] = 1; });
     ADMIN.seg('#gen-diff');
     if (d.querySelector('#f-sub')) ADMIN.seg('#f-sub');
 
-    d.querySelector('#f-subject').addEventListener('change', function () { PK.subject = this.value; paintPK(d); });
+    if (subEl) subEl.addEventListener('change', function () {
+      PK.subject = this.value;
+      /* 切科目：题库 + 知识点标签都按新科目重拉，并重绘知识点下拉 */
+      if (SRV.ok && SRV_BANK_NAME !== PK.subject) {
+        srvBankLoad(PK.subject, function () {
+          srvTagsLoad(PK.subject, function () {
+            PK.kt = ''; paintKtSelect(d); paintPK(d);
+          });
+        });
+      } else {
+        srvTagsLoad(PK.subject, function () { PK.kt = ''; paintKtSelect(d); paintPK(d); });
+      }
+    });
     d.querySelector('#pk-grade').addEventListener('change', function () { PK.grade = this.value; paintPK(d); });
+    if (ktEl) ktEl.addEventListener('change', function () { PK.kt = this.value; paintPK(d); });
     d.querySelector('#pk-kw').addEventListener('input', function () { PK.kw = this.value.trim(); paintPK(d); });
     d.querySelector('#pk-ai').addEventListener('click', function () {
       var p = d.querySelector('#pk-gen');
@@ -471,13 +913,12 @@
       if (!cb) return;
       var id = cb.getAttribute('data-q');
       if (cb.checked) PK.sel[id] = 1; else delete PK.sel[id];
-      var row = cb.closest('.pk-row');
-      if (row) row.classList.toggle('on', cb.checked);
-      paintSum(d);
+      /* 整体重画：已选区置顶 + 预览明细同步 */
+      paintPK(d);
     });
     d.querySelector('#gen-go').addEventListener('click', function () {
       var o2 = {
-        subject: d.querySelector('#f-subject').value,
+        subject: (d.querySelector('#f-subject') || {}).value || '数学',
         grade: d.querySelector('#pk-grade').value,
         kp: (d.querySelector('#gen-kp').value || '').trim() || '本次任务知识点',
         n: +d.querySelector('#gen-n').value || 3,
@@ -489,13 +930,55 @@
       paintPK(d);
       ADMIN.toast('AI 已生成 ' + made.length + ' 道候选题（默认勾选，发布时入库）');
     });
+    /* 打开抽屉时任务科目 ≠ 已缓存科目 → 先按任务科目拉题库再画；知识点标签同步拉 */
+    if (SRV.ok && SRV_BANK_NAME !== PK.subject) {
+      srvBankLoad(PK.subject, function () {
+        srvTagsLoad(PK.subject, function () { paintKtSelect(d); paintPK(d); ensurePicked(d); });
+      });
+    } else if (SRV.ok) {
+      srvTagsLoad(PK.subject, function () { paintKtSelect(d); paintPK(d); });
+    }
     paintPK(d);
+    ensurePicked(d);
   }
 
-  function bankList() { return DB.get('qbank', []).filter(function (q) { return q.status === 'approved'; }); }
+  /* 编辑重开：已选 id 只有数字主键没有题干（如 AI 新题入库后的 Q-* / 不在当前候选里的题）
+     → GET /admin/problem/by_ids?ids= 批量补题干（后端连通时），回来重画；失败保持 ghost 提示，保存不受影响 */
+  function ensurePicked(d) {
+    if (!SRV.ok || !PK) return;
+    var need = Object.keys(PK.sel).filter(function (id) {
+      return PK.sel[id] && !PK.picked[id] && id.charAt(0) === 'S' && /^\d+$/.test(id.slice(1));
+    }).map(function (id) { return id.slice(1); });
+    if (!need.length) return;
+    ADMIN.api('/admin/problem/by_ids?ids=' + need.join(','))
+      .then(function (list) {
+        if (!d.querySelector('#pk-list')) return;   /* 表单已切走 */
+        (list || []).forEach(function (v) {
+          var q = bankOfVO(v);
+          if (q && PK.sel[q.id] && !PK.picked[q.id]) PK.picked[q.id] = q;
+        });
+        paintPK(d);
+      })
+      .catch(function () { /* 拉不到保持 ghost 提示 */ });
+  }
+
+  /* 重绘知识点下拉：保留当前选中值，异步拉取完成后回填 */
+  function paintKtSelect(d) {
+    var el = d.querySelector('#pk-kt');
+    if (!el) return;
+    var cur = PK ? PK.kt : '';
+    el.innerHTML = tagOptions(cur);
+    el.value = cur || '';
+  }
+
+  /* 选题数据源：连通后端 → 只用题库的题（唯一真源，空=该科目暂无题）；未连通 → 本地已过审题 */
+  function bankList() {
+    if (SRV.ok) return SRV_BANK;
+    return DB.get('qbank', []).filter(function (q) { return q.status === 'approved'; });
+  }
 
   function pkRow(q) {
-    var text = String(q.stem || '').replace(/<[^>]+>/g, '').replace(/\{\{\d+\}\}/g, '____');
+    var text = ADMIN.mathPlain(q.stem).replace(/\{\{\d+\}\}/g, '____');
     var on = PK.sel[q.id];
     return '<label class="pk-row' + (on ? ' on' : '') + '">' +
       '<input type="checkbox" data-q="' + E(q.id) + '"' + (on ? ' checked' : '') + '>' +
@@ -514,21 +997,46 @@
   }
 
   function paintPK(d) {
+    var listEl = d.querySelector('#pk-list');
+    if (!listEl) return 0;   /* 表单已切走（题库异步回调晚到），跳过本次重画 */
     var kw = (PK.kw || '').toLowerCase();
     var hit = bankList().filter(function (q) {
-      if (PK.subject && q.subject !== PK.subject) return false;
-      if (PK.grade && PK.grade !== '不限' && q.grade !== PK.grade) return false;
+      /* 后端连通时 SRV_BANK 已按科目拉好，不再按本地科目名二次过滤（名字对不上会整页筛空） */
+      if (!SRV.ok && PK.subject && q.subject !== PK.subject) return false;
+      /* 年级编码筛选：0=不限（后端题 grade 已是 0-24 编码）；本地题 grade 为中文时忽略 */
+      var pg = String(PK.grade == null ? '0' : PK.grade);
+      if (pg && pg !== '0' && /^\d+$/.test(String(q.grade)) && String(q.grade) !== pg) return false;
+      /* 知识点类型：精确匹配题库的知识点标签 */
+      if (PK.kt && q.kp !== PK.kt) return false;
       if (kw && (q.kp + ' ' + q.stem).toLowerCase().indexOf(kw) < 0) return false;
       return true;
     });
-    var rows = PK.gens.concat(hit).slice(0, 40);
-    d.querySelector('#pk-list').innerHTML = rows.length ? rows.map(pkRow).join('')
-      : '<div class="pk-empty">这个筛选下题库没有匹配的题 —— 换个关键词，或点「AI 出题」当场生成</div>';
+    var rows = PK.gens.concat(hit);
+    /* 已选题对象缓存：切科目/改筛选后仍能看到自己勾了什么（跨科目保留，不丢） */
+    rows.forEach(function (q) { if (PK.sel[q.id] && !PK.picked[q.id]) PK.picked[q.id] = q; });
+    var selIds = Object.keys(PK.sel).filter(function (id) { return PK.sel[id]; });
+    var pickedRows = selIds.map(function (id) { return PK.picked[id]; }).filter(Boolean);
+    var ghostN = selIds.length - pickedRows.length;   /* 重开任务时只有 id 没有题干（后端无按 id 批量查） */
+    var candRows = rows.filter(function (q) { return !PK.sel[q.id]; }).slice(0, 40);
+    var pickedHead = pickedRows.length
+      ? '<div class="pk-sec">已选 ' + pickedRows.length + ' 题' +
+        (ghostN ? '（另有 ' + ghostN + ' 题题干回显中，保存不受影响）' : '（切科目 / 改筛选都不会丢）') + '</div>' +
+        pickedRows.map(pkRow).join('')
+      : (ghostN ? '<div class="pk-sec">已选 ' + ghostN + ' 题（题干回显中，保存不受影响）</div>' : '');
+    listEl.innerHTML = pickedHead +
+      (candRows.length
+        ? (pickedRows.length || ghostN ? '<div class="pk-sec">候选 · 当前筛选</div>' : '') + candRows.map(pkRow).join('')
+        : (pickedRows.length || ghostN
+            ? '<div class="pk-empty">当前筛选下没有新的候选题 —— 已选题不受影响</div>'
+            : '<div class="pk-empty">这个筛选下题库没有匹配的题 —— 换个关键词，或点「AI 出题」当场生成</div>'));
     paintSum(d);
+    refreshPreview(d);
     return hit.length;
   }
 
   function paintSum(d) {
+    var sumEl = d.querySelector('#pk-sum');
+    if (!sumEl) return;      /* 表单已切走（异步回调晚到） */
     var selN = 0, newN = 0;
     Object.keys(PK.sel).forEach(function (k) {
       if (!PK.sel[k]) return;
@@ -536,7 +1044,7 @@
       if (k.indexOf('_n') === 0) newN++;
     });
     var mins = Math.max(3, Math.round(selN * 2.2));
-    d.querySelector('#pk-sum').innerHTML =
+    sumEl.innerHTML =
       '已选 <b>' + selN + '</b> 题 · 预计 <b>' + mins + '</b> 分钟' +
       (newN ? ' · 其中 <b>' + newN + '</b> 道 AI 新出（发布任务时自动过审入库）' : '');
   }
@@ -552,7 +1060,7 @@
   }
   function mkQ(t, o, i) {
     var q = {
-      id: '_n' + (++genSeq), _new: true, subject: o.subject, grade: o.grade === '不限' ? '' : o.grade,
+      id: '_n' + (++genSeq), _new: true, subject: o.subject, grade: (o.grade === '0' || o.grade === '不限') ? '' : o.grade,
       kp: o.kp, difficulty: o.diff === '混合' ? (i % 2 ? '中' : '易') : (o.diff === '基础' ? '易' : '难'),
       star: o.diff === '进阶' ? 3 : 2, source: 'AI',
       expl: 'AI 生成的示意解析；正式版由大模型给出规范解析。'
@@ -584,23 +1092,35 @@
   }
 
   function readPK(d) {
-    var subj = d.querySelector('#f-subject').value;
+    var subjEl = d.querySelector('#f-subject');
+    var subj = subjEl ? subjEl.value : '数学';   /* calc 无科目下拉，固定数学 */
     var grade = d.querySelector('#pk-grade').value;
+    var ktEl = d.querySelector('#pk-kt');
+    var kt = ktEl ? ktEl.value : '';
     var kw = (d.querySelector('#pk-kw').value || '').trim();
     /* 任务标题优先用搜索框里的知识点；空则退回 AI 出题面板里填的 */
     var genKpEl = d.querySelector('#gen-kp');
     var title = kw || (genKpEl ? (genKpEl.value || '').trim() : '');
     var qids = [], pool = [];
+    /* 题目 id 还原成后端数字主键：选题器内部 id 带前缀（后端题 'S'+id / 本地 'Q-'+id），
+       后端 /admin/task/publish 存进 task.opt.qids 后，学生端 /user/problem/daily 按
+       Long.valueOf 查题面，只认纯数字。有 sid 用 sid，没有就从前缀 id 剥数字。 */
+    function realQid(id) {
+      var q = PK.picked && PK.picked[id];
+      if (q && q.sid != null && /^\d+$/.test(String(q.sid))) return String(q.sid);
+      var m = String(id).match(/(\d+)$/);
+      return m ? m[1] : id;
+    }
     Object.keys(PK.sel).forEach(function (id) {
       if (!PK.sel[id]) return;
       if (id.indexOf('_n') === 0) {
         var g = PK.gens.filter(function (x) { return x.id === id; })[0];
         if (g) pool.push(g);
-      } else qids.push(id);
+      } else qids.push(realQid(id));
     });
     var n = qids.length + pool.length;
     return {
-      subject: subj, grade: grade, kw: kw, qids: qids, pool: pool, n: n,
+      subject: subj, grade: grade, kt: kt, kw: kw, qids: qids, pool: pool, n: n,
       kp: title || (subj + ' · 题库选题'),
       detail: n + ' 题' + (pool.length ? ' · 含 ' + pool.length + ' 道 AI 新出' : '') +
               ' · 题库 ' + qids.length + ' 道'
@@ -612,27 +1132,31 @@
     x = x || {};
     var o = x.opt || {};
 
-    if (kind === 'practice' || kind === 'calc') return pkHTML(kind, x);
+    if (kind === 'practice') return pkHTML(kind, x);
+
+    /* 每日计算：同样从题库选题（计算题录入题库后在这里勾选；科目/年级只是筛选条件，任务科目跟所选题目走） */
+    if (kind === 'calc') return pkHTML(kind, x);
 
     if (kind === 'words') {
+      /* 手动勾选：词书下拉 → 勾选该书单词 → 切换词书已选保留 → 选中的词 id 存进任务 opt.words。
+         对齐数据库：词书 vocab、词条 word（挂载 vocab_word）；学生端只背快照里的词。 */
       var wbs = pubWbs();
       if (!wbs.length) {
         return '<div class="hint" style="margin:0 0 4px">还没有<b>已上架</b>的词书 —— 单词表里把词书点一下「发布」。' +
           '<button class="btn btn-xs" data-jump="words.html">去处理</button></div>';
       }
-      var curId = o.wb || wbs[0].id;
-      var b = wbById(curId) || wbs[0];
-      var plan = DB.wordPlan({ bookId: b.id, perDay: perDayOf() });
-      return '<div class="form-grid two">' +
-          '<div class="field"><label>词书<span class="req">*</span> <span class="muted">（只列已上架）</span></label>' +
-            '<select class="sel" id="f-wb">' + wbs.map(function (x2) {
-              return '<option value="' + x2.id + '"' + (x2.id === curId ? ' selected' : '') + '>' + E(x2.name) + '</option>';
-            }).join('') + '</select></div>' +
-          '<div class="field"><label>每天新词数 <span class="muted">（学生在用户端设定，只读）</span></label>' +
-            '<input class="inp" id="f-per" value="' + perDayOf() + ' 词" readonly style="background:var(--surface-2)"></div>' +
-        '</div>' +
-        '<div class="hint">排程结果（到期复习 ' + plan.dueTotal + ' 个 · 可补新词 ' + plan.freshTotal +
-        ' 个）在单词任务区里点「生成今日词单」查看，避免在这里重复配置。</div>';
+      var curId = o.wb && wbs.some(function (b2) { return b2.id === o.wb; }) ? o.wb : wbs[0].id;
+      return '<div class="field"><label>① 选词书<span class="req">*</span> <span class="muted">（只列已上架；切换词书，之前勾的词会保留）</span></label>' +
+          '<select class="sel" id="f-wb">' + wbs.map(function (x2) {
+            var n = wordsOfBook(x2.id).length;
+            return '<option value="' + x2.id + '"' + (x2.id === curId ? ' selected' : '') + '>' +
+              E(x2.name) + '（' + n + ' 词）</option>';
+          }).join('') + '</select></div>' +
+        '<div class="field"><label>② 勾选今天要背的单词 <span class="muted" id="f-wp-cnt"></span></label>' +
+          '<div class="wp-list" id="f-wplist"></div></div>' +
+        '<div class="field"><label>今日已选 <span class="muted">（可跨词书累加，点 × 移除）</span></label>' +
+          '<div class="wp-chosen" id="f-wpchosen"></div></div>' +
+        '<div class="hint">勾好的单词就是今天要背的，id 随任务下发；学生端只背这份清单，默写全对后结合 task_finished 记完成。</div>';
     }
 
     if (kind === 'reading') {
@@ -656,15 +1180,36 @@
     }
 
     if (kind === 'essay') {
-      return '<div class="form-grid two">' +
-          '<div class="field"><label>作文题<span class="req">*</span></label>' +
-            '<input class="inp" id="f-topic" value="' + E(o.topic || x.kp || '') + '" placeholder="如：My Dream / 那一次，我长大了"></div>' +
-          '<div class="field"><label>体裁 / 字数</label>' +
-            '<input class="inp" id="f-req" value="' + E(o.req || '') + '" placeholder="如：记叙文 · 不少于 600 字"></div>' +
+      /* 三种布置方式：题库查询（知识点=作文的题）/ 已发布作文（essay 表里的任务）/ 当场布置（手写题面）；
+         题型仍是简答题，靠知识点标签「作文」区分；只留与库相关的字段：题面 + 截止时间。体裁/字数无库字段，去掉 */
+      var src = o.src || (o.pid ? 'bank' : (o.topic ? 'self' : 'bank'));
+      return '<div class="field"><label>① 题目来源<span class="req">*</span></label><div class="seg wrap" id="f-esrc">' +
+          '<button type="button" data-val="bank" class="' + (src === 'bank' ? 'on' : '') + '">从题库查询（知识点：作文）</button>' +
+          '<button type="button" data-val="pub" class="' + (src === 'pub' ? 'on' : '') + '">已发布作文</button>' +
+          '<button type="button" data-val="self" class="' + (src === 'self' ? 'on' : '') + '">当场布置（手写题面）</button>' +
+        '</div></div>' +
+        '<div id="f-esrc-body">' + (src === 'bank'
+          ? '<div class="field"><label>② 选作文题<span class="req">*</span> <span class="muted">（知识点为「作文」的题）</span></label>' +
+            '<select class="sel" id="f-eq">' + essOptionsHTML(o.pid) + '</select></div>'
+          : src === 'pub'
+          ? '<div class="field"><label>② 选已发布作文<span class="req">*</span> <span class="muted">（作文页已发布的任务）</span></label>' +
+            '<select class="sel" id="f-epub">' + pubOptionsHTML(o.essayRowId != null ? String(o.essayRowId) : '') + '</select></div>'
+          : '<div class="field"><label>② 作文题<span class="req">*</span></label>' +
+            '<input class="inp" id="f-topic" value="' + E(o.topic || x.kp || '') + '" placeholder="如：My Dream / 那一次，我长大了"></div>') +
         '</div>' +
-        '<div class="field"><label>截止时间</label>' +
+        '<div class="field"><label>③ 截止时间 <span class="muted">（到点自动结束，学生不能再交）</span></label>' +
           '<input class="inp" id="f-dueat" type="datetime-local" value="' + E(o.dueAt || defDueAt()) + '"></div>' +
-        '<div class="hint">作文交上来后在「作文批改」里 AI 评分、你复核改分；过了截止时间会标红。</div>';
+        '<div class="hint">题库查询 / 已发布作文：发布时同步作文任务表（幂等，重复保存=改截止时间）；当场布置：直接写题面。交上来后在「作文批改」里 AI 评分、你复核改分。</div>';
+    }
+
+    /* generic：后端类型关键词映射不上的通用任务（内容 + 数量；字段 id 与 wrong 共用 readDyn else 分支） */
+    if (kind === 'generic') {
+      return '<div class="form-grid two">' +
+          '<div class="field"><label>内容 / 知识点<span class="req">*</span></label>' +
+          '<input class="inp" id="f-scope2" value="' + E(o.scope2 || '') + '" placeholder="如：第 3 课古诗背诵 · 卷面整理"></div>' +
+          '<div class="field"><label>数量</label><select class="sel" id="f-n">' +
+          ['1', '3', '5', '8'].map(function (n) { return '<option' + ((o.n || 1) === +n ? ' selected' : '') + '>' + n + '</option>'; }).join('') +
+        '</select></div></div>';
     }
 
     /* wrong */
@@ -684,24 +1229,41 @@
     function seg(id) { var el = d.querySelector('#' + id); return el ? (ADMIN.segVal(el) || '') : ''; }
     var out = { opt: {} };
 
-    if (kind === 'practice' || kind === 'calc') {
+    if (kind === 'practice') {
       var r = readPK(d);
       out.kp = r.kp;
       out.opt = { n: r.n, grade: r.grade, kw: r.kw, qids: r.qids, pool: r.pool };
       out.subject = r.subject;
       out.detail = r.detail;
-      if (kind === 'calc') out.opt.submit = seg('f-sub') || '拍照上传';
       out.err = r.n ? '' : '至少勾选一道题';
+      return out;
+    }
+
+    if (kind === 'calc') {
+      /* 与每日题目同一套题库选题：科目/年级只是筛选条件，任务科目跟所选题目走 */
+      var r2 = readPK(d);
+      out.kp = r2.kp;
+      out.opt = { n: r2.n, grade: r2.grade, kw: r2.kw, qids: r2.qids, pool: r2.pool };
+      out.subject = r2.subject;
+      out.detail = r2.detail;
+      out.err = r2.n ? '' : '至少勾选一道计算题';
       return out;
     }
 
     if (kind === 'words') {
       var wbId = v('f-wb');
       var b = wbById(wbId);
-      var plan = b ? DB.wordPlan({ bookId: wbId, perDay: perDayOf() }) : { stat: {}, dueTotal: 0 };
-      out.opt = { wb: wbId, wbName: b ? b.name : '', unit: '', units: [], perDay: perDayOf(), grade: b ? b.grade : '' };
-      out.kp = (b ? b.name : '未选词书') + ' · 整本推进';
-      out.detail = '到期复习 ' + (plan.dueTotal || 0) + ' 个 · 未学 ' + (plan.stat.fresh || 0) + ' 个 · 去单词任务区生成词单';
+      if (!b) { out.err = '请先选一本已上架的词书'; return out; }
+      /* 手动勾选的快照（跨词书累加）—— student 端只背这份清单，默写检测也认它 */
+      var picked = Object.keys(wordPick).map(function (k) { return wordPick[k]; });
+      if (!picked.length) { out.err = '请至少勾选一个今天要背的单词'; return out; }
+      var wordIds = picked.map(function (w) { return w.id; });
+      out.opt = { wb: wbId, wbName: b.name, unit: '', units: [],
+                  wordIds: wordIds, words: picked, n: picked.length,
+                  grade: b.grade || (stu ? stu.grade : '') };
+      out.subject = '英语';   /* 单词无科目概念，固定英语 */
+      out.kp = b.name + ' · 勾选 ' + picked.length + ' 词';
+      out.detail = '今日 ' + picked.length + ' 词 · 默写全对记完成';
     } else if (kind === 'reading') {
       var bkId = v('f-book'), chap = v('f-chap');
       var bk = bkById(bkId);
@@ -709,49 +1271,254 @@
       out.kp = (bk ? bk.title : '未选书目') + (chap ? ' · ' + chap : '');
       out.detail = chap ? '读完弹一问' : '接着上次读的位置往下排';
     } else if (kind === 'essay') {
-      var topic = v('f-topic'), req = v('f-req'), dueAt = v('f-dueat');
-      out.opt = { topic: topic, req: req, dueAt: dueAt };
-      out.kp = topic;
-      out.detail = req || '作文';
+      var srcEl = d.querySelector('#f-esrc');
+      var src = (srcEl && ADMIN.segVal(srcEl)) || 'bank';
+      var dueAt = v('f-dueat');
+      var topic = '', pid = '', essayRowId = '';
+      if (src === 'bank') {
+        pid = v('f-eq');
+        var eq = essList().filter(function (x2) { return x2.id === pid; })[0];
+        topic = eq ? String(eq.stem || '').replace(/<[^>]+>/g, '').trim() : '';
+        out.err = topic ? '' : (SRV.ok && ESS_BANK === null ? '题库加载中，稍候再保存' : '请从题库选一道知识点为「作文」的题，或切换来源');
+        out.detail = '题库题';
+      } else if (src === 'pub') {
+        /* 已发布作文：下拉 value = essay 行 id，选中即带出 problemId / 题面；
+           保存时 syncPublish 仍走 publish（幂等改截止时间），essayRowId 已知不重复回填 */
+        var erowId = v('f-epub');
+        var pub = (ESS_PUBS || []).filter(function (e) { return String(e.id) === erowId; })[0];
+        if (pub) {
+          essayRowId = pub.id;
+          pid = String(pub.problemId == null ? '' : pub.problemId);
+          topic = String(pub.title || '').replace(/<[^>]+>/g, '').trim();
+          var sEl2 = d.querySelector('#f-subject');
+          if (pub.subjectName && sEl2 && ESSAY_SUBS.indexOf(pub.subjectName) >= 0) sEl2.value = pub.subjectName;
+          out.detail = '已发布作文 #' + pub.id;
+        } else {
+          out.err = (SRV.ok && ESS_PUBS === null) ? '作文任务加载中，稍候再保存' : '请选择一篇已发布的作文，或切换来源';
+          out.detail = '已发布作文';
+        }
+      } else {
+        topic = v('f-topic');
+        out.err = topic ? '' : '请填写作文题';
+        out.detail = '当场布置';
+      }
+      var kpTopic = topic.length > 24 ? topic.slice(0, 24) + '…' : topic;
+      out.opt = { src: src, pid: pid, topic: topic, dueAt: dueAt };
+      if (essayRowId != null && essayRowId !== '') out.opt.essayRowId = essayRowId;
+      out.kp = kpTopic;
       out.due = dueLabel(dueAt);
     } else {
       var sc = v('f-scope2'), n3 = +v('f-n') || 5;
-      out.kp = sc || '全部待订正错题';
+      out.kp = sc || (kind === 'generic' ? '' : '全部待订正错题');
       out.opt = { scope2: sc, n: n3 };
-      out.detail = n3 + ' 道 · 系统按遗忘曲线排期';
+      out.detail = kind === 'generic' ? (n3 + ' 个') : (n3 + ' 道 · 系统按遗忘曲线排期');
     }
     return out;
   }
 
-  /* 科目 / 用时：题目类任务的科目在选题器里（#f-subject 由 pk-bar 提供），其余类型在这里 */
+  /* 科目 / 用时：practice 科目在选题器里；words/calc 无科目概念（词书自带学段、计算天然数学，
+     科目由 readDyn 固定回填）；essay 只有语文/英语两种 */
+  var ESSAY_SUBS = ['语文', '英语'];
   function tailFields(kind, x, subject) {
     x = x || {};
-    var subjInDyn = (kind === 'practice' || kind === 'calc');
-    return '<div class="form-grid' + (subjInDyn ? '' : ' two') + '">' +
-      (subjInDyn ? '' :
-        '<div class="field"><label>科目</label><select class="sel" id="f-subject">' +
-          SUBJECTS.map(function (g) {
-            return '<option' + ((subject || DEF[kind].subject) === g ? ' selected' : '') + '>' + g + '</option>';
-          }).join('') + '</select></div>') +
+    var noSub = (kind === 'practice' || kind === 'words' || kind === 'calc');
+    var subs = (kind === 'essay') ? ESSAY_SUBS : null;   /* 作文固定语文/英语；其它用后端科目真源 */
+    var opts = (kind === 'essay')
+      ? ESSAY_SUBS.map(function (g) {
+          return '<option' + ((subject || DEF[kind].subject) === g ? ' selected' : '') + '>' + g + '</option>';
+        }).join('')
+      : subjectOptions(subject || DEF[kind].subject);
+    return '<div class="form-grid' + (noSub ? '' : ' two') + '">' +
+      (noSub ? '' :
+        '<div class="field"><label>科目</label><select class="sel" id="f-subject">' + opts + '</select></div>') +
       '<div class="field"><label>预计用时（分钟）</label>' +
         '<input class="inp" id="f-min" type="number" value="' + (x.minutes || DEF[kind].min) + '"></div>' +
     '</div>';
+  }
+
+  /* ---------- 单词录入抽屉 · 今日词单实时预览（选书 / 改词数即重算） ---------- */
+  function wbPreviewRow(w, isNew) {
+    var chip = isNew ? '<span class="chip line">新词</span>'
+      : '<span class="chip brand">第 ' + Math.max(1, (w.lv || 0) + 1) + ' 轮</span>';
+    return '<div class="wd-row" style="padding:6px 0">' +
+      '<div class="wd-main"><div class="wd-w">' + E(w.w) + ' <span class="mono">' + E(w.phon || '') + '</span>' + chip + '</div>' +
+      '<div class="row-meta">' + E(String(w.mean || '').slice(0, 26)) + '</div></div>' +
+    '</div>';
+  }
+  function renderWbPreview(d) {
+    var box = d.querySelector('#f-wbplan');
+    var sel = d.querySelector('#f-wb');
+    if (!box || !sel) return;
+    var b = wbById(sel.value);
+    if (!b) { box.innerHTML = emptyBox('未选词书', '先选一本已上架的词书'); return; }
+    var perEl = d.querySelector('#f-per2');
+    var per = perEl ? (+perEl.value || perDayOf()) : perDayOf();
+    if (!wordsOfBook(b.id).length) {
+      box.innerHTML = emptyBox('这本书还没有词条', '去「单词表」给《' + b.name + '》录入单词，排程才有数据可用');
+      return;
+    }
+    var plan = DB.wordPlan({ bookId: b.id, perDay: per });
+    var fN = Math.min(per, plan.freshTotal);
+    var dN = plan.dueTotal;
+    var tot = fN + dN;
+    var mins = Math.max(3, Math.round(tot * 0.5));
+    box.innerHTML =
+      '<div class="plan-sum">' +
+        '<div class="pn"><b>' + fN + '</b><span>新学</span></div>' +
+        '<div class="pn"><b>' + dN + '</b><span>复习</span></div>' +
+        '<div class="pn"><b>' + tot + '</b><span>合计词数</span></div>' +
+        '<div class="pn"><b>' + mins + '</b><span>预计分钟</span></div>' +
+      '</div>' +
+      (fN ? '<div class="plan-h" style="margin:10px 0 2px">新学 · 按词书顺序往下推</div>' +
+          plan.fresh.slice(0, fN).slice(0, 6).map(function (w) { return wbPreviewRow(w, true); }).join('') +
+          (plan.freshTotal > 6 ? '<div class="muted" style="font-size:12px;padding:4px 0">… 今天新学 ' + fN +
+            ' / 未学共 ' + plan.freshTotal + ' 个，其余学生端逐日推进</div>' : '')
+        : '<div class="plan-empty">新词已全部学完 —— 今天只做复习</div>') +
+      (dN ? '<div class="plan-h" style="margin:10px 0 2px">复习 · 按到期先后排，越靠前越急</div>' +
+          plan.due.slice(0, 4).map(function (w) { return wbPreviewRow(w, false); }).join('') +
+          (dN > 4 ? '<div class="muted" style="font-size:12px;padding:4px 0">… 共 ' + dN + ' 个到期词</div>' : '')
+        : '<div class="plan-empty" style="margin-top:6px">今天没有到期的旧词</div>');
   }
 
   /* 类型专属字段区（切类型时整体重画） */
   function form(x) {
     x = x || {};
     var kind = x.kind || 'practice';
+    /* 类型 seg：后端连通 = 库里映射到四类的类型（data-val '@'+id）；离线 = 本地四类。
+       reading/wrong/generic 不再出现在录入里（旧任务仍能编辑渲染） */
+    var segBtns;
+    if (SRV.types.length) {
+      var onVal = x.tid != null ? '@' + x.tid : null;
+      segBtns = SRV.types.filter(function (t) {
+        return SUPPORTED.indexOf(kindOfTypeName(t.taskName)) >= 0;
+      }).map(function (t) {
+        var on = (onVal != null ? onVal === '@' + t.id : kindOfTypeName(t.taskName) === kind);
+        return '<button type="button" data-val="@' + t.id + '" class="' + (on ? 'on' : '') + '">' + E(t.taskName) + '</button>';
+      }).join('');
+    } else {
+      segBtns = SUPPORTED.map(function (k) {
+        return '<button type="button" data-val="' + k + '" class="' + (kind === k ? 'on' : '') + '">' + KIND[k].label + '</button>';
+      }).join('');
+    }
     return '<div class="form-grid">' +
       '<div class="field"><label>任务类型<span class="req">*</span></label><div class="seg wrap" id="f-kind">' +
-        Object.keys(KIND).map(function (k) {
-          return '<button type="button" data-val="' + k + '" class="' + (kind === k ? 'on' : '') + '">' + KIND[k].label + '</button>';
-        }).join('') + '</div></div>' +
+        segBtns + '</div></div>' +
       '<div class="f-dyn" id="f-dyn">' + dynFields(kind, x) + '</div>' +
       '<div id="f-tail">' + tailFields(kind, x, x.subject) + '</div>' +
+      '<div class="field"><label>学生端预览 <span class="muted">（布置成什么样，学生就看到什么样）</span></label>' +
+        '<div id="f-preview" class="task-preview"></div></div>' +
       '<div class="field"><label>补充说明 <span class="muted">（学生端能看到这一句）</span></label>' +
         '<input class="inp" id="f-detail" value="' + E(x.kind ? (x.note || '') : '') + '" placeholder="留空则自动生成，如：10 题 · 约 25 分钟"></div>' +
       '</div>';
+  }
+
+  /* ---------- 学生端预览（抽屉内实时渲染任务行 + 明细） ---------- */
+  function refreshPreview(d) {
+    var box = d.querySelector('#f-preview');
+    if (!box) return;
+    var v = ADMIN.segVal(d.querySelector('#f-kind')) || 'practice';
+    var kind = kindOfVal(v) || 'practice';
+    var r = readDyn(kind, d);
+    var minsEl = d.querySelector('#f-min');
+    var mins = minsEl ? (+minsEl.value || DEF[kind].min) : DEF[kind].min;
+    var noteEl = d.querySelector('#f-detail');
+    var note = noteEl ? noteEl.value.trim() : '';
+    var subjEl = d.querySelector('#f-subject');
+    var subject = r.subject || (subjEl ? subjEl.value : DEF[kind].subject);
+    if (r.err) {
+      box.innerHTML = '<div class="tp-empty">填写完成后，这里实时显示学生在「每日任务」里看到的样子</div>';
+      return;
+    }
+    var k = KIND[kind] || KIND.practice;
+    var row = '<div class="row" style="padding:10px 0">' +
+      '<span class="tk-ico">' + I(k.ico) + '</span>' +
+      '<div class="row-main"><div class="row-title">' + E(tnameOfVal(v) || k.label) +
+        '<span class="chip' + (subject === '数学' ? ' brand' : '') + '">' + E(subject) + '</span>' +
+        (r.due ? '<span class="chip warn">' + E(r.due) + ' 前交</span>' : '') + '</div>' +
+        '<div class="row-meta">' + E(r.kp) + ' · ' + E(note || r.detail) + '</div></div>' +
+      '<span class="pill"><b>' + mins + '</b> 分钟</span></div>';
+    var extra = '';
+    if (kind === 'practice' || kind === 'calc') {
+      var items = Object.keys(PK.picked || {}).map(function (id) { return PK.picked[id]; });
+      extra = items.length ? '<div class="tp-detail">' + items.slice(0, 5).map(function (q) {
+        var text = ADMIN.mathPlain(q.stem);
+        return '<div class="tp-line">' + E(text.slice(0, 42)) + (text.length > 42 ? '…' : '') + '</div>';
+      }).join('') + (items.length > 5 ? '<div class="muted" style="font-size:12px">… 共 ' + items.length + ' 题</div>' : '') + '</div>' : '';
+    } else if (kind === 'essay') {
+      var topic = (r.opt && r.opt.topic) || '';
+      extra = topic ? '<div class="tp-detail"><div class="tp-line">作文题：' +
+        E(String(topic).replace(/<[^>]+>/g, '').slice(0, 60)) + '</div></div>' : '';
+    } else if (kind === 'words' && r.opt.words && r.opt.words.length) {
+      extra = '<div class="tp-detail"><div class="tp-line">今日 ' + r.opt.words.length + ' 词：' +
+        E(r.opt.words.slice(0, 6).map(function (w) { return w.w; }).join('、')) +
+        (r.opt.words.length > 6 ? ' …' : '') + '</div></div>';
+    }
+    box.innerHTML = '<div class="tp-label">学生端「每日任务」里会看到：</div>' + row + extra;
+  }
+
+  /* ---------- 作文：来源方式切换（题库 / 当场），bank 模式选项晚到时重填 ---------- */
+  function bindEssaySrc(d, x) {
+    x = x || {};
+    var body = d.querySelector('#f-esrc-body');
+    if (!body) return;
+    var curPid = (x.opt && x.opt.pid) || '';
+    var curRow = (x.opt && x.opt.essayRowId != null) ? String(x.opt.essayRowId) : '';
+    function paintSrcBody() {
+      if (!d.querySelector('#f-esrc-body')) return;   /* 表单已切走 */
+      var segEl = d.querySelector('#f-esrc');
+      var src = (segEl && ADMIN.segVal(segEl)) || 'bank';
+      if (src === 'bank') {
+        body.innerHTML = '<div class="field"><label>② 选作文题<span class="req">*</span> <span class="muted">（知识点为「作文」的题）</span></label>' +
+          '<select class="sel" id="f-eq">' + essOptionsHTML(curPid) + '</select></div>';
+        var eq = d.querySelector('#f-eq');
+        if (eq) eq.addEventListener('change', function () {
+          curPid = eq.value;
+          /* 科目联动：作文只有语文/英语，选了英语作文题就自动切到英语 */
+          var q = essList().filter(function (z) { return z.id === eq.value; })[0];
+          var sEl = d.querySelector('#f-subject');
+          if (q && sEl && ESSAY_SUBS.indexOf(q.subject) >= 0) sEl.value = q.subject;
+          refreshPreview(d);
+        });
+        if (SRV.ok && ESS_BANK === null) {
+          essBankLoad(function () {
+            var eq2 = d.querySelector('#f-eq');
+            if (!eq2) return;
+            eq2.innerHTML = essOptionsHTML(curPid);
+            if (curPid) eq2.value = curPid;
+            refreshPreview(d);
+          });
+        }
+      } else if (src === 'pub') {
+        /* 已发布作文：value = essay 行 id（回显 opt.essayRowId） */
+        body.innerHTML = '<div class="field"><label>② 选已发布作文<span class="req">*</span> <span class="muted">（作文页已发布的任务）</span></label>' +
+          '<select class="sel" id="f-epub">' + pubOptionsHTML(curRow) + '</select></div>';
+        var ep = d.querySelector('#f-epub');
+        if (ep) ep.addEventListener('change', function () {
+          curRow = ep.value;
+          var pub = (ESS_PUBS || []).filter(function (z) { return String(z.id) === curRow; })[0];
+          var sEl = d.querySelector('#f-subject');
+          if (pub && sEl && ESSAY_SUBS.indexOf(pub.subjectName) >= 0) sEl.value = pub.subjectName;
+          refreshPreview(d);
+        });
+        if (SRV.ok && ESS_PUBS === null) {
+          srvEssayLoad(function () {
+            var ep2 = d.querySelector('#f-epub');
+            if (!ep2) return;
+            ep2.innerHTML = pubOptionsHTML(curRow);
+            if (curRow) ep2.value = curRow;
+            refreshPreview(d);
+          });
+        }
+      } else {
+        var tEl = d.querySelector('#f-topic');
+        var keep = tEl ? tEl.value : '';
+        body.innerHTML = '<div class="field"><label>② 作文题<span class="req">*</span></label>' +
+          '<input class="inp" id="f-topic" value="' + E(keep) + '" placeholder="如：My Dream / 那一次，我长大了"></div>';
+      }
+      refreshPreview(d);
+    }
+    ADMIN.seg('#f-esrc', function () { paintSrcBody(); });
+    paintSrcBody();
   }
 
   function mountDyn(d, kind, x) {
@@ -759,16 +1526,37 @@
     if (d.querySelector('#f-sub')) ADMIN.seg('#f-sub');
     if (d.querySelector('#pk')) mountPK(d, kind, x);
 
+    /* 作文：来源方式（题库查询 / 当场布置） */
+    if (d.querySelector('#f-esrc')) bindEssaySrc(d, x);
+
     var wb = d.querySelector('#f-wb');
     if (wb) {
-      wb.addEventListener('change', function () {
-        var b = wbById(this.value);
-        var uEl = d.querySelector('#f-unit');
-        var keep = uEl ? uEl.value : '';
-        var dl = d.querySelector('#f-units');
-        if (dl && b) dl.innerHTML = unitsOfWb(b).map(function (u) { return '<option value="' + E(u) + '">'; }).join('');
-        if (uEl) uEl.value = keep;
+      /* 单词录入：编辑时回填已选快照；新建时清空（每次打开抽屉重新勾选） */
+      var initWords = (x && x.opt && x.opt.words) || [];
+      wordPick = {};
+      initWords.forEach(function (w) { if (w && w.id != null) wpAdd({ id: w.id, w: w.w, mean: w.mean, phon: w.phon }); });
+      /* 切换词书：只重画该书的勾选列表，wordPick 不清空 → 跨词书保留已选 */
+      wb.addEventListener('change', function () { renderWordPickUI(d); refreshPreview(d); });
+      var list = d.querySelector('#f-wplist');
+      if (list) list.addEventListener('change', function (e) {
+        var cb = e.target.closest('[data-wid]');
+        if (!cb) return;
+        if (cb.checked) wpAdd(cb.getAttribute('data-wid'));
+        else delete wordPick[wpKey(cb.getAttribute('data-wid'))];
+        var row = cb.closest('.wp-row');
+        if (row) row.classList.toggle('on', cb.checked);
+        renderWordPickUI(d);
+        refreshPreview(d);
       });
+      var chosen = d.querySelector('#f-wpchosen');
+      if (chosen) chosen.addEventListener('click', function (e) {
+        var x2 = e.target.closest('[data-wpdel]');
+        if (!x2) return;
+        delete wordPick[wpKey(x2.getAttribute('data-wpdel'))];
+        renderWordPickUI(d);
+        refreshPreview(d);
+      });
+      renderWordPickUI(d);
     }
     var bk = d.querySelector('#f-book');
     if (bk) {
@@ -778,22 +1566,31 @@
         if (dl && b) dl.innerHTML = (b.units || []).map(function (u) { return '<option value="' + E(u.t || '') + '">'; }).join('');
       });
     }
+    refreshPreview(d);
   }
 
   function openForm(x, idx) {
     var isNew = !x;
     ADMIN.drawer({
-      title: isNew ? '添加任务' : '编辑任务 · ' + (KIND[x.kind] || {}).label,
+      title: isNew ? '添加任务' : ('编辑任务 · ' + (x.tname || (KIND[x.kind] || {}).label || '')),
       wide: true,
       body: form(x),
       foot: '<button class="btn" data-x="no">取消</button>' +
             '<button class="btn btn-primary" data-x="ok">' + (isNew ? '加入今日任务' : '保存') + '</button>',
       onMount: function (d) {
         mountDyn(d, x ? x.kind : 'practice', x || {});
-        /* 切类型：重画专属字段，科目 / 用时跟着换成该类型的默认值 */
-        ADMIN.seg('#f-kind', function (k) {
+        /* 用时 / 补充说明 / 截止时间 / 手写题面变化 → 刷新学生端预览 */
+        d.addEventListener('input', function (e) {
+          if (e.target && ['f-min', 'f-detail', 'f-topic'].indexOf(e.target.id) >= 0) refreshPreview(d);
+        });
+        d.addEventListener('change', function (e) {
+          if (e.target && ['f-min', 'f-detail', 'f-topic', 'f-dueat', 'f-subject'].indexOf(e.target.id) >= 0) refreshPreview(d);
+        });
+        /* 切类型：data-val 反解成本地 kind（'@id' → 关键词映射或 generic），重画专属字段 */
+        ADMIN.seg('#f-kind', function (v) {
+          var k = kindOfVal(v) || 'practice';
           if (!k) return;
-          var keepKp = (d.querySelector('#pk-kw') || d.querySelector('#f-kp') || {}).value || '';
+          var keepKp = (d.querySelector('#pk-kw') || d.querySelector('#f-kp') || d.querySelector('#f-scope2') || {}).value || '';
           var keepTopic = (d.querySelector('#f-topic') || {}).value || '';
           d.querySelector('#f-dyn').innerHTML = dynFields(k, { opt: {}, kp: keepKp || keepTopic });
           d.querySelector('#f-tail').innerHTML = tailFields(k, {}, null);
@@ -808,7 +1605,10 @@
         d.querySelector('[data-x="no"]').addEventListener('click', ADMIN.closeDrawer);
         d.querySelector('[data-x="ok"]').addEventListener('click', function () {
           var t = data();
-          var kind = ADMIN.segVal(d.querySelector('#f-kind')) || 'practice';
+          var v = ADMIN.segVal(d.querySelector('#f-kind')) || 'practice';
+          var kind = kindOfVal(v) || 'practice';
+          var tid = v.charAt(0) === '@' ? +v.slice(1) : null;       /* 后端 task_type.id（离线 null） */
+          var tname = tnameOfVal(v);                                 /* 后端类型名，作任务标题 */
           var r = readDyn(kind, d);
           if (r.err) { ADMIN.toast(r.err, 'warn'); return; }
           if (!r.kp) {
@@ -816,9 +1616,11 @@
             return;
           }
           var note = d.querySelector('#f-detail').value.trim();
+          var subEl = d.querySelector('#f-subject');
           var rec = {
             id: x ? x.id : 't' + Date.now(), kind: kind,
-            subject: r.subject || d.querySelector('#f-subject').value,
+            tid: tid, tname: tname,
+            subject: r.subject || (subEl ? subEl.value : DEF[kind].subject),
             minutes: +d.querySelector('#f-min').value || DEF[kind].min,
             kp: r.kp,
             detail: note || r.detail,
@@ -827,7 +1629,7 @@
             opt: r.opt,
             done: x ? x.done : false, score: x ? x.score : undefined
           };
-          rec.title = KIND[kind].label;
+          rec.title = tname || KIND[kind].label;
           if (isNew) {
             /* 单词任务每天只留一条：已存在就更新，不重复叠加 */
             var dup = -1;
@@ -835,7 +1637,12 @@
             if (dup >= 0) { t.items[dup] = rec; ADMIN.toast('已更新今天的单词任务'); }
             else { t.items.push(rec); ADMIN.toast('已加入今日任务'); }
           } else { t.items[idx] = rec; ADMIN.toast('已保存'); }
-          save(t); ADMIN.closeDrawer(); render();
+          /* 保存即同步：AI 新题此刻过审入库 → 整包 upsert 到后端（一人一天一行，重复保存整包覆盖）。
+             学生端「有任务即已发布」，保存成功立刻可见；顶部「发布到学生端」保留为手动整包重发。 */
+          flushPending(t);
+          t.published = true; save(t);
+          syncPublish(t);
+          ADMIN.closeDrawer(); render();
         });
       }
     });
@@ -852,7 +1659,15 @@
       ADMIN.confirm({
         title: '移除这个任务？', danger: true, ok: '移除',
         text: '「' + t.items[i].title + ' · ' + t.items[i].kp + '」将从今天学生端的待办里去掉。',
-        onOk: function () { t.items.splice(i, 1); save(t); ADMIN.toast('已移除'); render(); }
+        onOk: function () {
+          var removed = t.items[i];
+          t.items.splice(i, 1); flushPending(t); t.published = true; save(t); syncPublish(t);
+          /* 作文任务连动：已入库的 essay 行一并结束（state=-1），学生端作文页不再显示 */
+          if (removed && removed.kind === 'essay' && removed.opt && removed.opt.essayRowId) {
+            ADMIN.api('/admin/essay/state?id=' + removed.opt.essayRowId + '&state=-1').catch(function () {});
+          }
+          ADMIN.toast('已移除'); render();
+        }
       });
     }
   });
@@ -897,19 +1712,40 @@
     return added;
   }
 
+  /* 发布范围按钮：仅当前学生 / 全部关联学生 */
+  function paintPubScope() {
+    var b = document.getElementById('pub-scope');
+    b.innerHTML = (PUB_SCOPE === 'all' ? '发全部关联学生' : '发当前学生') + ' ▾';
+    b.title = PUB_SCOPE === 'all'
+      ? '当前：发布给该管理员关联的全部学生。点击改为仅发给当前选中的学生'
+      : '当前：仅发布给当前选中的学生。点击改为发给该管理员关联的全部学生';
+  }
+  document.getElementById('pub-scope').addEventListener('click', function () {
+    PUB_SCOPE = PUB_SCOPE === 'all' ? 'one' : 'all';
+    paintPubScope();
+    ADMIN.toast(PUB_SCOPE === 'all'
+      ? '发布范围：该管理员关联的全部学生（禁用账号不发）'
+      : '发布范围：仅当前选中的学生');
+  });
+  paintPubScope();
+
   document.getElementById('publish').addEventListener('click', function () {
     var t = data();
     if (!t.items.length) { ADMIN.toast('先添加至少一件任务', 'warn'); return; }
     var pending = 0;
     t.items.forEach(function (it) { if (it.opt && it.opt.pool) pending += it.opt.pool.length; });
+    var toAll = PUB_SCOPE === 'all';
     ADMIN.confirm({
-      title: '发布到学生端？', ok: '发布',
-      text: '将把 ' + t.items.length + ' 件任务下发给「' + (stu ? stu.name : '') + '」。' +
+      title: toAll ? '发布给全部关联学生？' : '发布到学生端？', ok: '发布',
+      text: (toAll
+          ? '将把 ' + t.items.length + ' 件任务下发给该管理员关联的「全部学生」（禁用账号不发，每个学生独立一行，重复发布整包覆盖）。'
+          : '将把 ' + t.items.length + ' 件任务下发给「' + (stu ? stu.name : '') + '」。') +
             (pending ? ' 其中 ' + pending + ' 道 AI 新出的题目会自动过审并加入题库。' : ''),
       note: '发布后学生端「每日任务」页立即可见；之后再改动会提示重新发布。',
       onOk: function () {
         var added = flushPending(t);
         t.published = true; save(t);
+        syncPublish(t);
         ADMIN.toast(added.length ? '已发布 · ' + added.length + ' 道新题已过审入库' : '已发布，学生端已可见');
         render();
       }
@@ -973,7 +1809,14 @@
     });
   });
 
-  render();
+  /* 进页面先查后端当天任务，再渲染；loadTypes 先完成（kind 映射依赖 SRV.types） */
+  loadTypes().then(function () {
+    renderTypes();
+    return loadTask();
+  }).catch(function () {
+    /* 连 task_type 都拉不到：仍要按日期门禁渲染，不显示旧任务 */
+    render();
+  });
 })();
 </script>
 </body>

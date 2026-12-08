@@ -6,17 +6,19 @@
    本周报告 / 使用偏好 / 账号与数据。
    成绩曲线是手写 SVG：量程、目标线、涨幅 chips 都跟着视图走。
    ============================================================ */
-import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue';
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
-import { auth, getSession, signOut } from '../lib/session.js';
+import { auth, getSession, signOut, fetchMe, fetchSubjects, fetchExams, addExam, setSession } from '../lib/session.js';
 import { applyTheme, theme, toggleTheme } from '../lib/theme.js';
 import {
-  readProfile, writeProfile, onSubjects, focusSubjects, targetSum, daysTo,
-  pickImage, applyPrefs, SUBJECT_LIST, cleanTarget
+  readProfile, writeProfile, onSubjects, targetSum,
+  pickImage, applyPrefs
 } from '../lib/profile.js';
 import {
-  readScores, writeScores, sortSubjects, scoreGoals, subjColor, isoDate
+  readScores, writeScores, sortSubjects, scoreGoals, subjColor, isoDate,
+  setKnownSubjects, knownSubjects
 } from '../lib/scores.js';
+import { fetchActiveDays } from '../lib/taskApi.js';
 
 const router = useRouter();
 
@@ -24,41 +26,85 @@ const p = ref(readProfile());
 const sess = getSession();
 const account = (sess && sess.account) || '—';
 
+/* ---------- 后端个人信息（GET /user/userinfo） ----------
+   me = 后端归一化结果；未到达 / 请求失败时所有派生值回落 session + 本地缓存 */
+const me = ref(null);
+
+/* ---------- DB 字段解码（对齐 user 表：grade 1-24 编码 / version 0-8） ---------- */
+const GRADE_NAMES = ['一年级', '二年级', '三年级', '四年级', '五年级', '六年级',
+                     '初一', '初二', '初三', '高一', '高二', '高三'];
+const VERSIONS = ['人教版', '北师大版', '苏教版', '青岛版（六三制）', '青岛版（五四制）',
+                  '西师版', '沪教版', '冀教版', '湘教版'];
+const gradeCode = computed(() => {
+  if (me.value && typeof me.value.grade === 'number') return me.value.grade;
+  return (sess && typeof sess.grade === 'number') ? sess.grade : 0;
+});
+const dbGrade = computed(() => (gradeCode.value >= 1 && gradeCode.value <= 24)
+  ? GRADE_NAMES[(gradeCode.value - 1) >> 1] : '');
+const dbTerm = computed(() => (gradeCode.value >= 1 && gradeCode.value <= 24)
+  ? (gradeCode.value % 2 ? '上学期' : '下学期') : '');
+/* profile 里的 textbook 是名字；session/后端是 version 编码 —— 展示统一走名字 */
+const textbookName = computed(() => {
+  const v = (me.value && typeof me.value.version === 'number') ? me.value.version
+          : (sess && typeof sess.version === 'number') ? sess.version : null;
+  return (v !== null && VERSIONS[v]) ? VERSIONS[v] : p.value.textbook;
+});
+const genderLabel = computed(() => (me.value && me.value.gender)
+  || (p.value.gender === '男' || p.value.gender === '女' ? p.value.gender : ''));
+const className = computed(() => (me.value && me.value.className) || p.value.className || '');
+const schoolName = computed(() => (me.value && me.value.school) || p.value.school || '');
+
 /* ---------- 资料卡派生 ---------- */
 const initial = computed(() => (p.value.nickname || '学').charAt(0));
-const focus = computed(() => focusSubjects(p.value));
-const autoSign = computed(() => (
-  p.value.grade + ' · ' + p.value.textbook +
-  (focus.value.length ? ' · 重点 ' + focus.value.map((s) => s.name).join('·') : '')
-));
+const displayName = computed(() => (me.value && me.value.nickname) || p.value.nickname || '同学');
+/* 头像：后端 me 已到达时以 DB 为准（空即空，回落首字母）；
+   me 未到达时登录态用会话头像（会话按账号建，不会跨账号串），
+   只有游客才回落本地档案缓存 —— 本地 xj-profile 跨账号共享，登录态不能用 */
+const avatarSrc = computed(() => {
+  if (me.value) return me.value.avatar || '';
+  if (sess && !sess.guest) return sess.avatar || '';
+  return p.value.avatar;
+});
+const avatarFail = ref(false);                    /* 图片加载失败（文件不存在等）→ 回落首字母 */
+watch(avatarSrc, () => { avatarFail.value = false; });
+const autoSign = computed(() => (dbGrade.value || p.value.grade) + ' · ' + textbookName.value);
+const signText = computed(() =>
+  (me.value && me.value.signature) || p.value.signature || autoSign.value);
 const tags = computed(() => {
   const t = [];
-  if (p.value.gender) t.push(p.value.gender);
-  t.push(p.value.grade + ' ' + p.value.term);
-  t.push(p.value.textbook);
-  if (p.value.examDate) t.push('距大考 ' + daysTo(p.value.examDate) + ' 天');
+  if (genderLabel.value) t.push(genderLabel.value);
+  t.push((dbGrade.value || p.value.grade) + ' ' + (dbTerm.value || p.value.term));
+  t.push(textbookName.value);
+  if (className.value || schoolName.value) t.push([schoolName.value, className.value].filter(Boolean).join(' · '));
   return t;
 });
 
+/* ---------- 我的档案：只展示 user 表里有的字段 ----------
+   （subjectGoal/签名等已在 DB；term 并在 grade 编码里；无 大考/作息/单元/进度/重点）
+   字段优先取后端 me，请求没到 / 失败时回落本地缓存 */
 const rows = computed(() => {
-  const onList = onSubjects(p.value);
-  const onNames = onList.map((s) => s.name);
-  const perSubject = onList.filter((s) => parseFloat(s.target) > 0).map((s) => s.name + ' ' + s.target);
-  const sum = targetSum(p.value);
+  const m = me.value || {};
+  const subjList = (m.subjects && m.subjects.length)
+    ? m.subjects.map((s) => ({ name: s.name, on: s.on !== false, target: s.target }))
+    : p.value.subjects;
+  const prof = { ...p.value, subjects: subjList };
+  const onList = onSubjects(prof);              /* 勾选科 = subjectGoal 的 name 集 */
+  const goals = onList.filter((s) => parseFloat(s.target) > 0)
+    .map((s) => s.name + ' ' + s.target);
+  const sum = targetSum(prof);
   return [
-    ['真实姓名', p.value.realName],
-    ['性别', p.value.gender],
-    ['年级', p.value.grade + ' · ' + p.value.term],
-    ['教材版本', p.value.textbook],
-    ['练习科目', onNames.length ? onNames.join(' · ') : ''],
-    ['重点科目', focus.value.length ? focus.value.map((s) => s.name).join(' · ') : '未设置'],
-    ['各科进度', onList.filter((s) => s.progress).map((s) => s.name + ' ' + s.progress).join(' · ') || '自动跟随学期'],
-    ['各科目标', perSubject.length ? perSubject.join(' · ') : ''],
+    ['登录账号', account],
+    ['昵称', m.nickname || p.value.nickname],
+    ['真实姓名', m.realName || p.value.realName],
+    ['性别', genderLabel.value],
+    ['年级 / 学期', (dbGrade.value || p.value.grade) + ' · ' + (dbTerm.value || p.value.term)],
+    ['教材版本', textbookName.value],
+    ['科目目标', onList.length ? onList.map((s) => s.name).join(' · ') : ''],
+    ['各科目标分', goals.length ? goals.join(' · ') : ''],
     ['目标总分', sum ? sum + ' 分' : ''],
-    ['大考日期', p.value.examDate],
-    ['开始时间', p.value.startTime],
-    ['每日题量', p.value.dailyCount + ' 题 / 科'],
-    ['每周休息', p.value.restDay]
+    ['每日题量', (m.dailyCount || p.value.dailyCount) + ' 题 / 天'],
+    ['学校', schoolName.value],
+    ['班级', className.value]
   ];
 });
 
@@ -120,12 +166,41 @@ const chartHint = ref('');
 const scCount = ref('· 满分 150 分');
 const tabs = ref([]);
 
-const X0 = 26, X1 = 306, YT = 22, YB = 142;
+/* ---------- 后端考试成绩（GET /user/exams/list）----------
+   serverExams 非空 = 后端数据已到达，折线图以它为准（DB 权威）；
+   null = 没到达 / 请求失败，回落本地缓存（首启后端不可用不炸页面） */
+const serverExams = ref(null);
+
+/* 后端记录（一条=一科一次）→ 折线图结构：按日期分组，
+   一天一条 {name: 'M月D日', date, s:{科目:分}}；分数解析失败的记录跳过 */
+function examsFromList(list) {
+  const byDate = {};
+  list.forEach((x) => {
+    const v = parseFloat(x.score);
+    if (isNaN(v) || v < 0) return;
+    (byDate[x.date] = byDate[x.date] || {})[x.name] = Math.round(v * 10) / 10;
+  });
+  return Object.keys(byDate).sort().map((d) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d);
+    return {
+      name: m ? (+m[2]) + '月' + (+m[3]) + '日' : d,
+      date: d,
+      s: byDate[d]
+    };
+  });
+}
+
+const X0 = 26, YT = 22, YB = 142;
+let X1 = 306;                       /* 右边界随考试次数加宽（横向滑动），见 renderChart */
 
 function X(i, n) { return n <= 1 ? (X0 + X1) / 2 : X0 + i * (X1 - X0) / (n - 1); }
 function md(s) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || '');
   return m ? (+m[2]) + '/' + (+m[3]) : (s || '');
+}
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 function valsOf(exams, nm) {
   const out = [];
@@ -151,7 +226,9 @@ function renderChart() {
   if (!svgEl) return;
 
   const d = readScores();
-  const exams = d.exams.slice(-6);
+  /* 成绩记录以后端为准（serverExams 到达后空数组也用空数组，新用户不再灌演示数据）；
+     跟踪科目仍走本地（编辑资料/添加科目维护） */
+  const exams = (serverExams.value || d.exams).slice(-6);
   const subs = sortSubjects(d.subjects);
   const n = exams.length;
   const goals = scoreGoals(subs);
@@ -162,17 +239,42 @@ function renderChart() {
   const isTotal = view.value === 'total';
   const one = (!isTotal && view.value !== 'all') ? view.value : null;
 
-  /* 切换器：全部 / 总分 / 各科 */
-  tabs.value = [{ k: 'all', t: '全部', dot: '' }, { k: 'total', t: '总分', dot: 'var(--brand)' }]
-    .concat(subs.map((nm) => ({ k: nm, t: nm, dot: subjColor(nm) })));
+  /* 画布加宽：考试多时每场至少 64px 间距，外层 .chart-scroll 横向滑动；
+     不够宽时保持原 332（width:100% 自适应容器） */
+  X1 = Math.max(306, X0 + (n > 1 ? (n - 1) * 64 : 0) + 30);
+  const W = X1 + 26;
 
-  const VMAX = isTotal ? Math.max(subs.length, 1) * 150 : 150;
-  const VMIN = isTotal ? 0 : 60;
+  /* Y 轴量程：默认 60–150；数据落差大/低分时自动扩量程，点不会画出画布外 */
+  let dataMin = Infinity, dataMax = -Infinity;
+  exams.forEach((ex) => {
+    if (isTotal) {
+      const t = totalOf(ex, subs);
+      if (t) { dataMin = Math.min(dataMin, t.sum); dataMax = Math.max(dataMax, t.sum); }
+    } else {
+      (one ? [one] : subs).forEach((nm) => {
+        const v = ex.s ? ex.s[nm] : undefined;
+        if (v === undefined || v === null || v === '') return;
+        const num = Number(v);
+        dataMin = Math.min(dataMin, num); dataMax = Math.max(dataMax, num);
+      });
+    }
+  });
+  const VMAX = isTotal
+    ? Math.max(subs.length * 150, dataMax === -Infinity ? 0 : dataMax + 15)
+    : Math.max(150, dataMax === -Infinity ? 0 : dataMax + 15);
+  const VMIN = isTotal ? 0 : Math.min(60, dataMin === Infinity ? 60 : dataMin - 15);
   const Y = (v) => YB - (v - VMIN) / (VMAX - VMIN) * (YB - YT);
 
   const ticks = isTotal
     ? [VMAX, Math.round(VMAX * 2 / 3), Math.round(VMAX / 3), 0]
-    : [150, 120, 90, 60];
+    : (VMIN === 60 && VMAX === 150)
+      ? [150, 120, 90, 60]
+      : (() => { const st = (VMAX - VMIN) / 3;
+          return [VMAX, Math.round(VMIN + 2 * st), Math.round(VMIN + st), VMIN]; })();
+
+  /* 切换器：全部 / 总分 / 各科 */
+  tabs.value = [{ k: 'all', t: '全部', dot: '' }, { k: 'total', t: '总分', dot: 'var(--brand)' }]
+    .concat(subs.map((nm) => ({ k: nm, t: nm, dot: subjColor(nm) })));
 
   const out = [];
 
@@ -182,6 +284,12 @@ function renderChart() {
     out.push('<text class="axis" x="' + (X0 - 5) + '" y="' + (Y(v) + 3.2).toFixed(1) +
       '" text-anchor="end">' + v + '</text>');
   });
+
+  /* 空态：新用户还没跟踪任何科目（填了目标分或点「添加学科」才会出现） */
+  if (!subs.length) {
+    out.push('<text class="axis" x="166" y="90" text-anchor="middle">' +
+      '还没有跟踪的科目 · 在编辑资料填目标分或点「添加」就会出现</text>');
+  }
 
   const lines = [];
   if (isTotal) {
@@ -204,37 +312,42 @@ function renderChart() {
   });
 
   const series = [];
+  const hits = [];                     /* 每个数据点：位置 + 悬停文案 + 线色 */
   if (isTotal) {
     const pts = [];
-    let last = null;
     exams.forEach((ex, i) => {
       const t = totalOf(ex, subs);
       if (!t) return;
       const px = X(i, n), py = Y(t.sum);
       pts.push(px.toFixed(1) + ',' + py.toFixed(1));
-      last = { x: px, y: py, tip: '总分 ' + t.sum + ' 分 · ' + t.cnt + ' 科 · ' + ex.name };
+      hits.push({ x: px, y: py, tip: '总分 ' + t.sum + ' 分 · ' + t.cnt + ' 科 · ' + ex.name, color: 'var(--brand)' });
     });
-    if (last) series.push({ color: 'var(--brand)', pts, last });
+    if (pts.length) series.push({ color: 'var(--brand)', pts });
   } else {
     (one ? [one] : subs).forEach((nm) => {
       const pts = [];
-      let last = null;
       exams.forEach((ex, i) => {
         const v = ex.s ? ex.s[nm] : undefined;
         if (v === undefined || v === null || v === '') return;
         const px = X(i, n), py = Y(Number(v));
         pts.push(px.toFixed(1) + ',' + py.toFixed(1));
-        last = { x: px, y: py, tip: nm + ' · ' + ex.name + ' ' + v + ' 分' };
+        hits.push({ x: px, y: py, tip: nm + ' · ' + ex.name + ' ' + v + ' 分', color: subjColor(nm) });
       });
-      if (last) series.push({ color: subjColor(nm), pts, last });
+      if (pts.length) series.push({ color: subjColor(nm), pts });
     });
   }
   series.forEach((s) => {
     if (s.pts.length > 1) {
       out.push('<polyline class="ln" stroke="' + s.color + '" points="' + s.pts.join(' ') + '"/>');
     }
-    out.push('<circle class="pt" cx="' + s.last.x.toFixed(1) + '" cy="' + s.last.y.toFixed(1) +
-      '" r="3.6" fill="' + s.color + '"><title>' + s.last.tip + '</title></circle>');
+  });
+  /* 每个节点都可见 + 可悬停：实心点 + 放大的透明命中区（title 原生提示） */
+  hits.forEach((h) => {
+    const cx = h.x.toFixed(1), cy = h.y.toFixed(1), tip = esc(h.tip);
+    out.push('<circle class="pt" cx="' + cx + '" cy="' + cy + '" r="3.2" fill="' + h.color +
+      '"><title>' + tip + '</title></circle>');
+    out.push('<circle class="hit" cx="' + cx + '" cy="' + cy + '" r="13">' +
+      '<title>' + tip + '</title></circle>');
   });
 
   /* 目标线标签：贴右端、拥挤时上下错开 */
@@ -250,6 +363,9 @@ function renderChart() {
   });
 
   svgEl.innerHTML = out.join('');
+  svgEl.setAttribute('viewBox', '0 0 ' + W + ' 168');
+  /* 画布加宽时给固定像素宽触发外层滚动；默认宽时交还给 width:100% 自适应 */
+  svgEl.style.width = W > 332 ? (W + 'px') : '';
   svgEl.setAttribute('aria-label', isTotal ? '各科总分趋势，满分 ' + VMAX + ' 分'
     : one ? one + '成绩趋势，满分 150 分' : '各科考试成绩趋势，满分 150 分');
 
@@ -318,18 +434,20 @@ function pickView(k) {
   nextTick(renderChart);
 }
 
-/* ---------- 录入成绩 ---------- */
+/* ---------- 录入成绩（真链路：每科一条 POST /user/exams/add）----------
+   后端一条记录 = 一科一次成绩（examName=科目名、examScore=分数、examTime=日期），
+   一次提交多科 = 多条请求；成功后重拉 /user/exams/list 刷新折线图 */
 const scoreForm = ref(null);
 
 function openScoreForm() {
   const subs = sortSubjects(readScores().subjects);
   const vals = {};
   subs.forEach((n) => { vals[n] = ''; });
-  scoreForm.value = { name: '', date: isoDate(new Date()), subs, vals, err: '' };
+  scoreForm.value = { date: isoDate(new Date()), subs, vals, err: '', busy: false };
 }
-function saveScoreForm() {
+async function saveScoreForm() {
   const f = scoreForm.value;
-  if (!f) return;
+  if (!f || f.busy) return;
   const s = {};
   let bad = '', filled = 0;
   f.subs.forEach((n) => {
@@ -341,32 +459,36 @@ function saveScoreForm() {
     filled++;
   });
   if (bad) { f.err = '「' + bad + '」的分数要填 0 – 150 之间的数字。'; return; }
-  if (!f.name.trim()) { f.err = '给这次考试起个名字，比如「10 月月考」。'; return; }
   if (!f.date) { f.err = '选一下考试日期，曲线靠它排序。'; return; }
+  if (f.date > isoDate(new Date())) { f.err = '考试日期不能是未来的时间。'; return; }
   if (!filled) { f.err = '至少填一科的分数。'; return; }
 
-  const d = readScores();
-  let hit = null;
-  d.exams.forEach((x) => { if (x.name === f.name.trim() && x.date === f.date) hit = x; });
-  if (hit) Object.keys(s).forEach((k) => { hit.s[k] = s[k]; });
-  else d.exams.push({ name: f.name.trim(), date: f.date, s });
+  f.err = '';
+  f.busy = true;
+  const items = Object.keys(s);
+  let okN = 0, lastErr = '';
+  for (const n of items) {
+    const r = await addExam(n, s[n], f.date);
+    if (r.ok) okN++; else lastErr = r.msg;
+  }
+  if (!okN) {
+    f.busy = false;
+    f.err = lastErr || '保存失败，请稍后再试';
+    return;
+  }
 
-  const all = d.subjects.slice();
-  Object.keys(s).forEach((k) => all.push(k));
-  d.subjects = sortSubjects(all);
-  writeScores(d);
-
-  const hitName = hit ? hit.name : f.name.trim();
   scoreForm.value = null;
-  toast(hit ? '已更新「' + hitName + '」' : '已保存「' + hitName + '」');
+  toast('已保存 ' + okN + ' 科成绩' + (okN < items.length ? '（' + (items.length - okN) + ' 科没存上）' : ''));
+  await loadExams();                      /* 重拉后端成绩刷新曲线 */
   nextTick(renderChart);
 }
 
 /* ---------- 添加跟踪科目 ---------- */
 function openAddSubject() {
   const d = readScores();
-  const rest = SUBJECT_LIST.filter((n) => d.subjects.indexOf(n) < 0);
-  if (!rest.length) { toast('九科都已经在成绩表里了'); return; }
+  /* 候选 = 后端科目表（GET /user/subject/list，失败回落九科）里还没跟踪的 */
+  const rest = knownSubjects().filter((n) => d.subjects.indexOf(n) < 0);
+  if (!rest.length) { toast('所有科目都已经在成绩表里了'); return; }
   sheet.value = {
     type: 'subjects',
     title: '添加要跟踪的科目',
@@ -401,26 +523,45 @@ function runSheet(a) {
   if (act && act.run) act.run();
 }
 
-/* ---------- 活跃热力图 ---------- */
-const heatCells = computed(() => {
-  let seed = 20261010;
-  const rnd = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
+/* ---------- 活跃热力图 ----------
+   唯一数据源：GET /user/task/active_days（task_finished 完成任务数）。
+   后端没连通 / 没数据 = 全灰 0，不造伪随机演示数据。 */
+const heatSrv = ref(null);               /* Map<'YYYY-MM-DD', n> | null */
+const streak = ref(0);                   /* 连续打卡：从今天（或昨天）往回数连续有完成的天数 */
+const heatLevel = (n) => (!n ? 0 : n <= 2 ? 1 : n <= 4 ? 2 : n <= 6 ? 3 : 4);
 
+function dateKey(dt) {
+  const p = (x) => (x < 10 ? '0' + x : '' + x);
+  return dt.getFullYear() + '-' + p(dt.getMonth() + 1) + '-' + p(dt.getDate());
+}
+
+async function loadHeat() {
+  const r = await fetchActiveDays(182);
+  if (!(r.ok && r.map)) { heatSrv.value = null; streak.value = 0; return; }
+  heatSrv.value = r.map;
+  /* 连续天数：今天没完成从昨天起算（今天还没过完，不打断连续） */
+  const cur = new Date(); cur.setHours(0, 0, 0, 0);
+  if (!r.map.get(dateKey(cur))) cur.setDate(cur.getDate() - 1);
+  let s = 0;
+  while (r.map.get(dateKey(cur))) { s++; cur.setDate(cur.getDate() - 1); }
+  streak.value = s;
+}
+
+const heatCells = computed(() => {
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const start = new Date(today);
   start.setDate(start.getDate() - today.getDay() - 25 * 7);
 
   const fmt = (dt) => dt.getFullYear() + ' 年 ' + (dt.getMonth() + 1) + ' 月 ' + dt.getDate() + ' 日';
+
   const out = [];
   for (let i = 0; i < 26 * 7; i++) {
     const d = new Date(start);
     d.setDate(start.getDate() + i);
     if (d > today) { out.push({ l: 0, future: true, tip: '' }); continue; }
-    const pr = rnd();
-    const n = pr < 0.16 ? 0 : pr < 0.34 ? 1 : pr < 0.56 ? 2 : pr < 0.80 ? 3 : 4;
+    const n = heatSrv.value ? (heatSrv.value.get(dateKey(d)) || 0) : 0;
     out.push({
-      l: n,
-      future: false,
+      l: heatLevel(n), future: false,
       tip: fmt(d) + ' · ' + (n === 0 ? '没有完成任务' : '完成 ' + n + (n >= 4 ? '+ 项任务' : ' 项任务'))
     });
   }
@@ -446,11 +587,78 @@ function hideHeatTip() { heatTip.value.show = false; }
 
 const themeLabel = computed(() => (theme.value === 'dark' ? '浅色模式' : '深色模式'));
 
+/* ---------- 拉取后端个人信息 ----------
+   成功：填充 me + 同步会话缓存（顶栏头像/昵称/年级跟着刷新）；
+   失败：静默保留本地缓存展示（首启后端不可用 / SQL 报错都不炸页面） */
+async function loadMe() {
+  const r = await fetchMe();
+  if (!r.ok) { console.warn('[me] /user/userinfo 失败：' + r.msg); return; }
+  me.value = r.data;
+
+  const u = getSession();
+  if (u && !u.guest) {
+    const name = (r.data.nickname && r.data.nickname.trim()) || u.name;
+    const nu = {
+      ...u,
+      name,
+      initial: name.slice(0, 1).toUpperCase(),
+      avatar: r.data.avatar || '',                  /* DB 空就清掉会话缓存里的旧头像，不许沿用 */
+      grade: (typeof r.data.grade === 'number') ? r.data.grade : u.grade
+    };
+    setSession(nu);
+    auth.user = nu;
+  }
+  rebuildSubjects();                 /* me 到达 → 目标分科可用，补一次科目重建 */
+}
+
 onMounted(() => {
   applyTheme(theme.value);
   applyPrefs(p.value);
   nextTick(renderChart);
+  loadMe();
+  loadSubjects();
+  loadExams();
+  loadHeat();
 });
+
+/* 科目表：进页拉一次（GET /user/subject/list），整体替换跟踪科目的候选与排序
+   基准；失败静默回落默认九科。成功后重画折线图（新用户填了目标分才会出现） */
+async function loadSubjects() {
+  const r = await fetchSubjects();
+  if (!r.ok) { console.warn('[me] /user/subject/list 失败：回落默认九科'); return; }
+  setKnownSubjects(r.list);
+  nextTick(renderChart);
+}
+
+/* 跟踪科目以 DB 为权威重建（覆盖本地 xj-scores 缓存 —— 缓存按浏览器存、
+   不分账号，换账号后会残留上一个账号的科目）：
+   科目集 = 目标分科（me.subjects，me 未到达时回落本地 profile）∪ 后端成绩科目 */
+function rebuildSubjects() {
+  if (!serverExams.value) return;                 /* 成绩没到不重建（数据不全） */
+  const src = me.value ? (me.value.subjects || []) : (p.value.subjects || []);
+  const goalNames = src
+    .filter((s) => s && s.name && (me.value ? s.on !== false : true) && parseFloat(s.target) > 0)
+    .map((s) => s.name);
+  const names = [];
+  serverExams.value.forEach((ex) => Object.keys(ex.s).forEach((k) => names.push(k)));
+  const merged = sortSubjects(goalNames.concat(names));
+  const d = readScores();
+  if (merged.join(',') !== d.subjects.join(',')) {
+    d.subjects = merged;
+    writeScores(d);
+    nextTick(renderChart);
+  }
+}
+
+/* 考试成绩：进页拉一次（GET /user/exams/list），成功后折线图以后端为准；
+   失败静默回落本地缓存 */
+async function loadExams() {
+  const r = await fetchExams();
+  if (!r.ok) { console.warn('[me] /user/exams/list 失败：暂用本地成绩数据'); return; }
+  serverExams.value = examsFromList(r.list);
+  rebuildSubjects();
+  nextTick(renderChart);
+}
 onBeforeUnmount(() => {
   clearTimeout(toastTimer);
   document.body.classList.remove('fs-small', 'fs-large');
@@ -462,8 +670,8 @@ onBeforeUnmount(() => {
     <!-- 资料卡 -->
     <section class="pf-card reveal">
       <div class="pf-ava">
-        <span v-if="!p.avatar" class="avatar">{{ initial }}</span>
-        <img v-else :src="p.avatar" alt="头像">
+        <span v-if="!avatarSrc || avatarFail" class="avatar">{{ initial }}</span>
+        <img v-else :src="avatarSrc" alt="头像" @error="avatarFail = true">
         <button class="pf-ava-cam" type="button" title="更换头像" aria-label="更换头像" @click="changeAvatar">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -475,10 +683,11 @@ onBeforeUnmount(() => {
 
       <div class="pf-main">
         <p class="pf-name">
-          <span>{{ p.nickname || '同学' }}</span>
-          <span class="chip brand">连续 7 天</span>
+          <span>{{ displayName }}</span>
+          <span v-if="me && !me.activated" class="chip warn">待激活</span>
+          <span v-else-if="streak > 0" class="chip brand">连续 {{ streak }} 天</span>
         </p>
-        <p class="pf-sign">{{ p.signature || autoSign }}</p>
+        <p class="pf-sign">{{ signText }}</p>
         <div class="pf-tags">
           <span v-for="t in tags" :key="t" class="chip">{{ t }}</span>
         </div>
@@ -489,7 +698,7 @@ onBeforeUnmount(() => {
 
     <!-- 我的档案 -->
     <section class="section reveal">
-      <h2 class="section-title">我的档案 <span class="count">· 决定出题方向</span></h2>
+      <h2 class="section-title">我的档案 <span class="count">· 与管理端建档同一套字段</span></h2>
       <div class="panel">
         <dl class="pf-lines">
           <template v-for="r in rows" :key="r[0]">
@@ -504,11 +713,11 @@ onBeforeUnmount(() => {
       <h2 class="section-title">成长记录 <span class="count">· 数据会说话</span></h2>
       <div class="stat-row cols-2">
         <div class="stat">
-          <p class="stat-num"><b data-count="7">7</b><i>天</i></p>
+          <p class="stat-num"><b>{{ streak }}</b><i>天</i></p>
           <p class="stat-lbl">连续打卡</p>
         </div>
         <div class="stat">
-          <p class="stat-num"><b data-count="92">92</b><i>%</i></p>
+          <p class="stat-num"><b>—</b><i>%</i></p>
           <p class="stat-lbl">任务完成率</p>
         </div>
       </div>
@@ -531,8 +740,10 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <svg ref="chartEl" class="chart" viewBox="0 0 332 168" role="img"
-             aria-label="各科考试成绩趋势，满分 150 分"></svg>
+        <div class="chart-scroll">
+          <svg ref="chartEl" class="chart" viewBox="0 0 332 168" role="img"
+               aria-label="各科考试成绩趋势，满分 150 分"></svg>
+        </div>
 
         <div class="chips" style="margin-top:14px">
           <span v-for="c in chartChips" :key="c.text" class="chip" :class="c.cls">{{ c.text }}</span>
@@ -544,7 +755,7 @@ onBeforeUnmount(() => {
     <!-- 学习活跃度 -->
     <section class="section reveal">
       <h2 class="section-title">学习活跃度
-        <span class="count">· 每格一天，颜色越深当天完成的任务越多</span>
+        <span class="count">· 每格一天，绿色越深当天作答越多</span>
       </h2>
       <div class="panel">
         <div class="heat-wrap">
@@ -685,11 +896,12 @@ onBeforeUnmount(() => {
 
         <div class="row">
           <div class="row-main">
-            <p class="row-title">已登录设备</p>
-            <p class="row-meta">这台设备 · 刚刚活跃</p>
+            <p class="row-title">账号状态</p>
+            <p class="row-meta">首次登录后自动激活</p>
           </div>
-          <button class="btn-ghost" type="button"
-                  @click="notReady('「踢出其他设备」要等账号体系接上后端才能用。')">全部退出</button>
+          <span class="chip" :class="me && !me.activated ? 'warn' : 'ok'">
+            {{ me && !me.activated ? '待激活' : '已激活' }}
+          </span>
         </div>
 
         <div class="row">
@@ -753,11 +965,6 @@ onBeforeUnmount(() => {
           <p class="sheet-title">录入考试成绩 · 满分 150</p>
           <div class="sf-body">
             <div class="sf-row">
-              <label for="sfName">考试名称</label>
-              <input id="sfName" v-model="scoreForm.name" class="pf-input" type="text"
-                     maxlength="10" autocomplete="off" placeholder="如：10 月月考">
-            </div>
-            <div class="sf-row">
               <label for="sfDate">考试日期</label>
               <input id="sfDate" v-model="scoreForm.date" class="pf-input" type="date">
             </div>
@@ -768,7 +975,8 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <p v-if="scoreForm.err" class="sf-err">{{ scoreForm.err }}</p>
-          <button class="btn-brand sf-save" type="button" @click="saveScoreForm">保存这次成绩</button>
+          <button class="btn-brand sf-save" type="button" :disabled="scoreForm.busy"
+                  @click="saveScoreForm">{{ scoreForm.busy ? '保存中…' : '保存这次成绩' }}</button>
           <button class="sheet-btn sheet-cancel" type="button" @click="scoreForm = null">取消</button>
         </div>
       </div>

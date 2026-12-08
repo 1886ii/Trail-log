@@ -3,16 +3,27 @@
    写作文
    ------------------------------------------------------------
    三态：写作（在线写 / 拍手写稿）→ AI 评阅进度 → 评阅结果
-   正式版：POST /api/essays → 后端调模型评分 → 进人工审核队列
-   原型期：草稿存本机 xj-essay-draft-<taskId>，评阅结果用演示数据
+   后端：GET /user/essay/detail 拉题；POST /user/essay/submit 提交
+        （AI 审核 TODO：后端落库后由 Spring AI 评阅 → 人工审核队列）
+   回落：无后端 / 本地演示 id（t1~t3）时用 essays.js 演示数据
    ============================================================ */
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { useRoute, RouterLink } from 'vue-router';
 import { ESSAY_DETAIL, ESSAY_RESULT, STEP_NAMES } from '../lib/essays.js';
+import { fetchEssayDetail, submitEssay } from '../lib/essayApi.js';
 
 const route = useRoute();
 const taskId = computed(() => String(route.query.id || 't1'));
-const T = computed(() => ESSAY_DETAIL[taskId.value] || ESSAY_DETAIL.t1);
+/* 后端任务 id 形如 'e12'；本地演示 id 是 t1~t3，解析不出则走本地 */
+const essayId = computed(() => {
+  const q = route.query.essayId;
+  if (q != null) return String(q);
+  const m = /^e(\d+)$/.exec(taskId.value);
+  return m ? m[1] : null;
+});
+const T = ref(ESSAY_DETAIL[taskId.value] || ESSAY_DETAIL.t1);
+/* 后端作文任务（id=e*）但 essayId 解析不出 / 详情拉取失败 → 明确报错，绝不静默落本地演示 */
+const loadErr = ref(false);
 
 /* ---------- 视图 ---------- */
 const view = ref('write');
@@ -95,7 +106,18 @@ const gStep = ref(0);
 let timers = [];
 function clearTimers() { timers.forEach(clearTimeout); timers = []; }
 
-function submit() {
+/* 提交：先 POST /user/essay/submit 落库，再走评阅动画。
+   AI 审核 TODO：后端落库后由 Spring AI 异步评分；此处成功即进「AI 评阅中」。
+   本地演示任务（无 essayId）跳过后端，直接走动画。 */
+async function submit(payload) {
+  if (T.value.closed) { writeErr.value = '本次作文已到截止时间，不能提交'; return; }
+  if (essayId.value) {
+    const r = await submitEssay(essayId.value, payload);
+    if (!r.ok) {
+      writeErr.value = '提交失败，请检查网络后重试';
+      return;
+    }
+  }
   view.value = 'grading';
   gStep.value = 0;
   clearTimers();
@@ -112,18 +134,21 @@ function submit() {
 }
 
 function onSubmitText() {
+  if (T.value.closed) { writeErr.value = '本次作文已到截止时间，不能提交'; return; }
   const n = words.value;
   if (n < Math.min(30, T.value.need * 0.5)) {
     writeErr.value = '正文才 ' + n + ' ' + T.value.unit + '，太短了（要求 ' + T.value.need + ' ' + T.value.unit + '），再多写一点再提交';
     return;
   }
   writeErr.value = '';
-  submit();
+  submit(JSON.stringify({ type: 'text', content: text.value }));
 }
 function onSubmitPhoto() {
+  if (T.value.closed) { writeErr.value = '本次作文已到截止时间，不能提交'; return; }
   if (!photos.value.length) { photoErr.value = true; return; }
   photoErr.value = false;
-  submit();
+  // TODO(手写稿入库)：正式版先把图片传 /user/media/upload 拿 id，再提交 id 数组
+  submit(JSON.stringify({ type: 'photo', images: photos.value.map((p) => p.src) }));
 }
 
 /* ---------- 结果 ---------- */
@@ -157,8 +182,18 @@ function rewrite() {
 function passAudit() { audit.value = 'ok'; showResult(); }
 
 /* ---------- 初始化 / 任务切换 ---------- */
-function boot() {
+async function boot() {
   clearTimers();
+  loadErr.value = false;
+  // 先回落本地演示数据，再尝试用后端详情覆盖
+  T.value = ESSAY_DETAIL[taskId.value] || ESSAY_DETAIL.t1;
+  if (essayId.value) {
+    const r = await fetchEssayDetail(essayId.value);
+    if (r.ok && r.detail) T.value = r.detail;   // 幂等：失败保留本地/上一版
+    else if (!ESSAY_DETAIL[taskId.value]) loadErr.value = true;   // 后端任务拉不到详情 → 报错而非静默演示
+  } else if (!ESSAY_DETAIL[taskId.value]) {
+    loadErr.value = true;                       // 后端任务但没带作文标识（跳转参数丢失）
+  }
   const t = T.value;
   audit.value = t.audit || 'wait';
   view.value = 'write';
@@ -183,7 +218,8 @@ onBeforeUnmount(() => {
 const DUE_ICO = {
   open: '<circle cx="12" cy="12" r="8.4"/><path d="M12 7.4V12l3.1 1.9"/>',
   submitted: '<path d="M7.6 16.8h7.9a3.6 3.6 0 0 0 .3-7.2 4.9 4.9 0 0 0-9.3 1.1 3.1 3.1 0 0 0 1.1 6.1z"/><path d="M12 15.4v-5"/><path d="m9.9 12.4 2.1-2.1 2.1 2.1"/>',
-  done: '<circle cx="12" cy="12" r="8.4"/><path d="M8.3 12.3 11 15 15.8 9.8"/>'
+  done: '<circle cx="12" cy="12" r="8.4"/><path d="M8.3 12.3 11 15 15.8 9.8"/>',
+  closed: '<circle cx="12" cy="12" r="8.4"/><path d="M12 7.4V12l3.1 1.9"/><path d="M8.5 8.5 15.5 15.5"/>'
 };
 const dueIco = computed(() => DUE_ICO[T.value.due.state] || DUE_ICO.open);
 const REQ_FIELDS = [['words', '字数'], ['minutes', '建议用时'], ['focus', '写作要求']];
@@ -209,6 +245,18 @@ const AI_STEPS = [
       </RouterLink>
     </section>
 
+    <!-- 后端任务打不开：明确报错，不落本地演示 -->
+    <section v-if="loadErr" class="section reveal">
+      <div class="side-card" style="padding:26px 22px;text-align:center">
+        <p style="font-size:15.5px;font-weight:500;margin:0 0 8px">这篇作文暂时打不开</p>
+        <p style="color:var(--text-2);margin:0 0 14px">任务缺少作文标识，或后端暂时连不上。请返回列表稍后再试。</p>
+        <RouterLink class="btn-ghost" :to="{ name: 'essay' }" style="display:inline-flex;align-items:center;gap:6px">
+          返回作文列表
+        </RouterLink>
+      </div>
+    </section>
+
+    <template v-else>
     <!-- 任务信息 -->
     <section class="section reveal">
       <div class="side-card" style="padding:18px 20px">
@@ -263,6 +311,15 @@ const AI_STEPS = [
     <section v-if="view === 'write'" class="section reveal">
       <h2 class="section-title">开始写作 <span class="count">· 可以在线写，也可以写完拍照上传</span></h2>
 
+      <div v-if="T.closed" class="due-bar" data-state="closed" style="margin-bottom:14px">
+        <span class="due-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+               stroke-linecap="round" stroke-linejoin="round" v-html="DUE_ICO.closed"></svg>
+        </span>
+        <span class="due-main">本次作文已到截止时间，任务已结束</span>
+        <span class="due-note">不能再提交</span>
+      </div>
+
       <div class="flt-row">
         <button class="flt" :class="{ on: mode === 'online' }" type="button" @click="mode = 'online'">在线写作</button>
         <button class="flt" :class="{ on: mode === 'photo' }" type="button" @click="mode = 'photo'">上传手写稿</button>
@@ -287,13 +344,13 @@ const AI_STEPS = [
             <span style="color:var(--text-3)">·</span>
             <span>{{ draftHint }}</span>
           </div>
-          <textarea class="write-body" spellcheck="false" v-model="text" @input="onInput"
+          <textarea class="write-body" spellcheck="false" v-model="text" @input="onInput" :disabled="T.closed"
             placeholder="从最容易写的那一段开始…&#10;&#10;写不下去的时候，先停 1 分钟，回忆一个具体的画面：当时的天色、声音、你说过的一句话。"></textarea>
           <div class="write-foot">
             <span class="write-count" :class="{ over: words >= T.need }">{{ countLabel }}</span>
             <span class="spacer"></span>
-            <button class="btn-ghost" type="button" @click="clearAll">清空</button>
-            <button class="btn-brand" type="button" @click="onSubmitText">提交批改</button>
+            <button class="btn-ghost" type="button" @click="clearAll" :disabled="T.closed">清空</button>
+            <button class="btn-brand" type="button" @click="onSubmitText" :disabled="T.closed">提交批改</button>
           </div>
         </div>
         <div v-if="writeErr" class="auth-error" style="margin-top:10px">
@@ -303,7 +360,7 @@ const AI_STEPS = [
 
       <!-- 上传手写稿 -->
       <div v-show="mode === 'photo'">
-        <div v-if="!photoFull" class="hw-drop" :class="{ dragover: dragging }" role="button" tabindex="0"
+        <div v-if="!photoFull && !T.closed" class="hw-drop" :class="{ dragover: dragging }" role="button" tabindex="0"
              aria-label="上传手写稿照片"
              @click="pickAlbum" @keydown.enter.prevent="pickAlbum" @keydown.space.prevent="pickAlbum"
              @dragover.prevent="dragging = true" @dragenter.prevent="dragging = true"
@@ -367,7 +424,7 @@ const AI_STEPS = [
         <div class="write-foot hw-foot">
           <span class="write-count">提交后同样走「AI 评阅 → 人工审核」</span>
           <span class="spacer"></span>
-          <button class="btn-brand" type="button" @click="onSubmitPhoto">提交批改</button>
+          <button class="btn-brand" type="button" @click="onSubmitPhoto" :disabled="T.closed">提交批改</button>
         </div>
       </div>
     </section>
@@ -486,5 +543,6 @@ const AI_STEPS = [
         </p>
       </div>
     </section>
+    </template>
   </div>
 </template>

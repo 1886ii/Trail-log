@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F5F6F8">
+<link rel="icon" type="image/x-icon" href="favicon.ico">
+<title>今日完成报告 · 学迹管理端</title>
+<link rel="stylesheet" href="style.css?v=20261114c">
+</head>
+<body data-page="report" data-title="今日完成报告" data-sub="孩子做完今天的任务后，这里汇总完成情况、题目和作答 —— 只读">
+
+<div class="app">
+  <aside class="sb" id="sb"></aside>
+  <div class="main">
+    <header class="tb" id="tb"></header>
+    <div class="content">
+
+      <section class="sec">
+        <div class="card rp-hero">
+          <div class="ring" id="rp-ring"><div class="ring-txt"><b id="rp-ring-txt">0%</b><span>今日完成</span></div></div>
+          <div class="rp-who">
+            <div id="rp-avatar"></div>
+            <div>
+              <div class="rp-name" id="rp-name">—</div>
+              <div class="row-meta" id="rp-date"></div>
+              <div class="chipline" id="rp-tags"></div>
+            </div>
+          </div>
+          <div class="rp-hero-act"><a class="btn btn-sm" href="tasks.html">调整今日任务 →</a></div>
+        </div>
+      </section>
+
+      <section class="sec">
+        <div class="grid g-4" id="stats"></div>
+      </section>
+
+      <section class="sec">
+        <div class="sec-title">
+          <span>今日任务</span><span class="count" id="task-cnt"></span>
+          <span class="right"><span class="muted">完成状态由学生端回传，这里只读</span></span>
+        </div>
+        <div class="card" style="padding:0" id="tasks-list"></div>
+      </section>
+
+      <section class="sec">
+        <div class="sec-title">
+          <span>题目与作答</span><span class="count" id="sub-cnt"></span>
+          <span class="right">
+            <div class="seg" id="rp-f-ok">
+              <button class="on" data-val="all">全部</button>
+              <button data-val="1">答对</button>
+              <button data-val="0">答错</button>
+            </div>
+          </span>
+        </div>
+        <div id="list"></div>
+      </section>
+
+      <section class="sec">
+        <div class="sec-title"><span>科目分布</span><span class="count">按今日作答题目数</span></div>
+        <div class="card" id="subjects"></div>
+      </section>
+
+      <p class="hint">
+        这是<b>只读</b>页面：作答流水来自学生提交，家长改不了，改了学情就失真了。
+        今日任务与逐题作答在原型期分存两处（tasks / submissions），正式版统一由服务端按 student_id + 日期聚合下发，
+        页面结构不用变。
+      </p>
+
+    </div>
+  </div>
+</div>
+
+<script src="demo.js?v=20261114c"></script>
+<script src="admin.js?v=20261114c"></script>
+<script>
+(function () {
+  var E = ADMIN.esc, I = ADMIN.icon;
+  var cur = ADMIN.currentId();
+  var stu = ADMIN.currentStudent() || { name: '—', initial: '?', color: 'c1' };
+  var qbank = DB.get('qbank', []);
+  var todayStart = new Date().setHours(0, 0, 0, 0);
+  var fOk = 'all';
+  var OPT = ['A', 'B', 'C', 'D', 'E', 'F'];
+  var FROM = { practice: '每日题目', wrong: '错题复习', calc: '每日计算', review: '错题复习', daily: '每日题目' };
+  var taskItems = (DB.get('tasks', {})[cur] || {}).items || [];
+
+  function fmtMs(ms) {
+    if (!ms) return '—';
+    var s = Math.round(ms / 1000);
+    return s < 60 ? s + ' 秒' : Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒';
+  }
+  function daysText() {
+    var d = new Date();
+    var w = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()];
+    return (d.getMonth() + 1) + ' 月 ' + d.getDate() + ' 日 ' + w;
+  }
+  function taskLabel(qid) {
+    var raw = String(qid).replace(/^sv/, '');   /* 后端行 qid=sv11 → 数字 11 再匹配本地任务 */
+    var hit = taskItems.filter(function (x) {
+      return x.opt && x.opt.qids && (x.opt.qids.indexOf(qid) >= 0 || x.opt.qids.indexOf(raw) >= 0);
+    })[0];
+    return hit ? hit.title : '自由练习';
+  }
+
+  /* ============================================================
+     数据源（两层）：本地 DB.subsOf 先画（原型演示/断网兜底），
+     后端 GET /admin/problem/records?userId= 到了就覆盖重画 ——
+     判分结果是服务端写回 submit JSON 的（客观题答案比对 / 主观题采分点，
+     AI 判分在后端 AnswerGrader //TODO 预留），管理端只读不再自己判。
+     ============================================================ */
+  var all = [];
+  var srvOn = false;
+
+  function localRows() {
+    return DB.subsOf(cur).filter(function (s) { return s.at >= todayStart; });
+  }
+
+  /* 后端行归一化：o1 → A 选项字母 / 填空对象 → 空n:答案 / 简答原样 */
+  function idLetter(idx) { return OPT[idx] || ('?' + idx); }
+  function idToLetter(v) { var m = String(v).match(/^o(\d+)$/); return m ? idLetter(+m[1] - 1) : String(v); }
+  function ansText(ans) {
+    if (ans == null) return '';
+    if (Array.isArray(ans)) return ans.map(idToLetter).join('、');
+    if (typeof ans === 'object') {
+      return Object.keys(ans).sort(function (a, b) { return +a - +b; })
+        .map(function (k) { return '空' + k + ':' + ans[k]; }).join('；');
+    }
+    return String(ans);
+  }
+  function normOptions(vo) {
+    try {
+      var o = vo.options == null ? null : JSON.parse(vo.options);
+      if (Array.isArray(o)) return o.map(function (x) {
+        return typeof x === 'string' ? x : String((x && (x.text || x.label || x.content)) || '');
+      });
+    } catch (e) {}
+    return null;
+  }
+  function normAnswer(vo) {
+    var a = vo.answer == null ? '' : String(vo.answer).trim();
+    if (a.charAt(0) === '[') {
+      try {
+        var arr = JSON.parse(a);
+        if (Array.isArray(arr)) return arr.map(idToLetter).join('、');
+      } catch (e) {}
+    }
+    return a;
+  }
+  function normPoints(vo) {
+    try {
+      var p = vo.scorePoints == null ? null : JSON.parse(vo.scorePoints);
+      if (Array.isArray(p)) return p.map(function (x) { return { label: (x && (x.point || x.label)) || '' }; });
+    } catch (e) {}
+    return null;
+  }
+  function voToRow(vo) {
+    if (!vo || vo.problemId == null) return null;
+    var sub = {};
+    if (vo.submit) { try { sub = JSON.parse(vo.submit); } catch (e) {} }
+    if (Array.isArray(sub)) sub = { ans: sub.join('、') };
+    return {
+      qid: 'sv' + vo.problemId,
+      ans: ansText(sub.ans),
+      ok: !!sub.ok,
+      score: +(sub.score || 0),
+      full: +(sub.max || vo.score || 0),
+      ms: +(sub.ms || 0),
+      at: vo.submitTime ? Date.parse(vo.submitTime) : Date.now(),
+      subject: vo.subjectName || sub.subject || '',
+      kp: vo.knowledgeTagName || sub.kp || '',
+      from: sub.from || 'practice',
+      /* 题面兜底：后端 records 直接带回题干/选项/答案/采分点/解析，本地 qbank 不必有 */
+      _q: {
+        stem: vo.problem || '',
+        options: normOptions(vo),
+        answer: normAnswer(vo),
+        points: normPoints(vo),
+        expl: vo.analysis || '',
+        subject: vo.subjectName || sub.subject || '',
+        kp: vo.knowledgeTagName || sub.kp || ''
+      }
+    };
+  }
+  function srvFetch() {
+    if (!cur) return;
+    /* ADMIN.api 已解包：code===200 直接回 data 数组，非 200 会 throw（走 catch 保留本地视图） */
+    ADMIN.api('/admin/problem/records?userId=' + cur).then(function (list) {
+      if (!Array.isArray(list) || !list.length) return;   /* 服务端今天没作答：保留本地视图不闪空 */
+      var rows = list.map(voToRow).filter(Boolean);
+      if (!rows.length) return;
+      all = rows; srvOn = true;
+      draw();
+    }).catch(function () { /* 断网/未登录：保留本地视图 */ });
+  }
+
+  function qOf(id) {
+    return qbank.filter(function (q) { return q.id === id; })[0] || null;
+  }
+
+  /* ---------- 渲染（all 变化即重画） ---------- */
+  function draw() {
+    /* 顶部概览 */
+    var done = taskItems.filter(function (x) { return x.done; }).length;
+    var pct = taskItems.length ? Math.round(done * 100 / taskItems.length) : 0;
+    var right = all.filter(function (s) { return s.ok; }).length;
+    var rate = all.length ? Math.round(right * 100 / all.length) : 0;
+    var score = all.reduce(function (n, s) { return n + (+s.score || 0); }, 0);
+    var full = all.reduce(function (n, s) { return n + (+s.full || 0); }, 0);
+
+    document.getElementById('rp-ring').style.setProperty('--p', pct);
+    document.getElementById('rp-ring-txt').textContent = pct + '%';
+    document.getElementById('rp-avatar').innerHTML = ADMIN.avatar(stu);
+    document.getElementById('rp-name').textContent = stu.name + ' · 今日完成报告';
+    document.getElementById('rp-date').textContent = daysText() +
+      ' · 任务发布 ' + ((DB.get('tasks', {})[cur] || {}).date || '—') +
+      ' · ' + (srvOn ? '数据来自服务端作答流水' : '本地演示数据');
+    document.getElementById('rp-tags').innerHTML =
+      '<span class="chip brand">' + done + ' / ' + taskItems.length + ' 件已完成</span>' +
+      '<span class="chip">' + all.length + ' 道作答</span>' +
+      '<span class="chip ' + (rate >= 80 ? 'ok' : rate && rate < 60 ? 'danger' : '') + '">正确率 ' + (all.length ? rate + '%' : '—') + '</span>';
+
+    document.getElementById('stats').innerHTML = [
+      ['check2', '', '完成任务', done + '<small>/' + taskItems.length + '</small>', '学生端勾选后计入'],
+      ['target', rate >= 80 ? 'ok' : (rate && rate < 60 ? 'warn' : ''), '今日作答', all.length + '<small>道</small>',
+        right + ' 道答对 · ' + (all.length - right) + ' 道答错'],
+      ['clock', '', '正确率', (all.length ? rate : '—') + '<small>' + (all.length ? '%' : '') + '</small>',
+        all.length ? '得分 ' + score + ' / ' + full : '今天还没有作答'],
+      ['alert', '', '平均用时', (all.length ? fmtMs(Math.round(all.reduce(function (n, s) { return n + (s.ms || 0); }, 0) / all.length)) : '—'),
+        all.length ? '单题从打开到提交' : '—']
+    ].map(function (x) {
+      return '<div class="stat"><div class="stat-top"><span class="ico ' + x[1] + '">' + I(x[0]) + '</span>' + x[2] + '</div>' +
+        '<div class="stat-num">' + x[3] + '</div><div class="stat-sub">' + E(x[4]) + '</div></div>';
+    }).join('');
+
+    /* 今日任务 */
+    document.getElementById('task-cnt').textContent = '· ' + taskItems.length + ' 件';
+    document.getElementById('tasks-list').innerHTML = taskItems.length ? taskItems.map(function (x) {
+      return '<div class="row">' +
+        '<span class="rp-ico ' + (x.done ? 'on' : '') + '">' + (x.done ? I('check2') : I('clock')) + '</span>' +
+        '<div class="row-main">' +
+          '<div class="row-title">' + E(x.title) +
+            '<span class="chip ' + (x.done ? 'ok' : '') + '">' + (x.done ? '已完成' : '待完成') + '</span>' +
+            (x.subject ? '<span class="chip">' + E(x.subject) + '</span>' : '') +
+          '</div>' +
+          '<div class="row-meta">' + E(x.kp || '') + ' · ' + E(x.detail || '') + '</div>' +
+        '</div>' +
+        '<div class="row-act"><span class="pill"><b>' + (x.minutes || 0) + '</b> 分钟</span>' +
+          (x.score != null ? '<span class="pill">' + x.score + ' 分</span>' : '') +
+        '</div>' +
+      '</div>';
+    }).join('') : '<div class="empty"><div class="ico">' + I('calendar') + '</div>' +
+      '<div class="empty-title">今天没有发布任务</div><div class="empty-sub">去「任务发布」布置后学生端即可看到</div></div>';
+
+    /* 科目分布 */
+    var subj = {};
+    all.forEach(function (s) { if (s.subject) subj[s.subject] = (subj[s.subject] || 0) + 1; });
+    var sb = Object.keys(subj).sort(function (a, b) { return subj[b] - subj[a]; });
+    document.getElementById('subjects').innerHTML = sb.length ? sb.map(function (k) {
+      var p = Math.round(subj[k] * 100 / all.length);
+      return '<div class="rp-bar"><span>' + E(k) + '</span><span class="bar"><i style="--w:' + p + '%"></i></span>' +
+        '<b>' + subj[k] + ' 题</b></div>';
+    }).join('') : '<div class="empty-sub" style="padding:12px">今天还没有作答数据</div>';
+
+    renderSubs();
+  }
+
+  function ansHTML(q, s) {
+    if (q && q.options && q.options.length) {
+      var right = String(q.answer || '').trim().toUpperCase();
+      var mine = String(s.ans || '').trim().toUpperCase();
+      return '<div class="rp-opts">' + q.options.map(function (o, i) {
+        var L = OPT[i] || ('?' + i);
+        var cls = L === right ? 'ok' : (L === mine && L !== right ? 'bad' : '');
+        return '<div class="rp-opt ' + cls + '"><b>' + L + '</b><span>' + ADMIN.math(o) + '</span>' +
+          (L === right ? '<em>正确答案</em>' : '') + (L === mine && L !== right ? '<em>学生选的</em>' : '') + '</div>';
+      }).join('') + '</div>';
+    }
+    return '';
+  }
+
+  function renderSubs() {
+    var rows = all.filter(function (s) { return fOk === 'all' || (fOk === '1') === !!s.ok; });
+    document.getElementById('sub-cnt').textContent = '· ' + rows.length + ' 条' + (fOk === 'all' ? '' : (fOk === '1' ? '（答对）' : '（答错）'));
+    var box = document.getElementById('list');
+    if (!rows.length) {
+      box.innerHTML = '<div class="card"><div class="empty"><div class="ico">' + I('check2') + '</div>' +
+        '<div class="empty-title">今天还没有作答记录</div>' +
+        '<div class="empty-sub">孩子提交作答后，这里会按题目展示答案和判分</div></div></div>';
+      return;
+    }
+    box.innerHTML = rows.map(function (s, i) {
+      var q = qOf(s.qid) || s._q || null;    /* 后端行：题面随流水带回；本地行：qbank 反查 */
+      var stem = q ? ADMIN.math(String(q.stem || '').replace(/\{\{\d+\}\}/g, '＿＿')) : '（题目已不在题库）';
+      var right = q ? (q.answer || (q.blanks || []).join('；') || '—') : '—';
+      var points = q && q.points && q.points.length
+        ? '<div class="chipline" style="margin-top:8px">' + q.points.map(function (p) {
+            return '<span class="pill">' + E(p.label || p) + '</span>';
+          }).join('') + '</div>' : '';
+      var expl = q && q.expl ? '<button class="btn btn-xs btn-ghost rp-more" data-i="' + i + '">查看解析 ▾</button>' +
+        '<div class="rp-exp" id="rp-exp-' + i + '" hidden>' + ADMIN.math(q.expl) + '</div>' : '';
+      return '<div class="card rp-q">' +
+        '<div class="rp-q-h">' +
+          '<span class="chip brand">' + E(s.subject || (q && q.subject) || '综合') + '</span>' +
+          '<span class="rp-kp">' + E(s.kp || (q && q.kp) || '') + '</span>' +
+          '<span class="chip line">' + E(taskLabel(s.qid)) + '</span>' +
+          '<span class="rp-time">' + ADMIN.ago(s.at) + ' · ' + fmtMs(s.ms) + '</span>' +
+          '<span class="chip ' + (s.ok ? 'ok' : 'danger') + '">' + (s.ok ? '答对' : '答错') + '</span>' +
+        '</div>' +
+        '<div class="rp-stem">' + stem + '</div>' +
+        ansHTML(q, s) +
+        '<div class="rp-cols">' +
+          '<div class="rp-ans mine"><div class="rp-label">学生作答</div><div>' + E(String(s.ans == null ? '未作答' : s.ans)) + '</div></div>' +
+          '<div class="rp-ans right"><div class="rp-label">参考答案</div><div>' + E(String(right)) + '</div>' + points + '</div>' +
+        '</div>' +
+        '<div class="rp-score"><b>' + s.score + ' / ' + s.full + '</b> 分 · ' + E(s.qid) + ' · ' +
+          E(FROM[s.from] || s.from || '') + '</div>' +
+        expl +
+      '</div>';
+    }).join('');
+  }
+
+  document.getElementById('list').addEventListener('click', function (e) {
+    var b = e.target.closest('.rp-more');
+    if (!b) return;
+    var exp = document.getElementById('rp-exp-' + b.getAttribute('data-i'));
+    if (!exp) return;
+    exp.hidden = !exp.hidden;
+    b.textContent = exp.hidden ? '查看解析 ▾' : '收起解析 ▴';
+  });
+  ADMIN.seg('#rp-f-ok', function (v) { fOk = v; renderSubs(); });
+
+  /* 启动：本地先行 → 服务端覆盖 */
+  all = localRows();
+  draw();
+  srvFetch();
+})();
+</script>
+</body>
+</html>

@@ -3,13 +3,29 @@
    每日题目（题组列表）
    ------------------------------------------------------------
    四个模板 = 选择 / 填空 / 简答 / 材料；作文不在这里，单独一条流程。
-   数据全部来自 qbank.js（window.QB），与旧原型共用同一份题库与作答记录。
+   题目 = 今日任务里管理端布置的题：GET /user/problem/daily 一个接口
+   （后端查 task 表取 qids → 查题面）→ 注入 window.QB.bank；
+   不拼 task/today + by_ids 两步、不拉全库 /list；
+   今天没发布题 / 后端没连通 → 空状态，绝不显示 qbank seed 假题。
    ============================================================ */
-import { ref, computed } from 'vue';
+import { ref, computed, onMounted } from 'vue';
 import { RouterLink } from 'vue-router';
 import VIcon from '../components/VIcon.vue';
 import { QB } from '../lib/qbank.js';
 import { SUBJ_C, plain, cut } from '../lib/fmt.js';
+import { hydrateBank, getBankState } from '../lib/problemApi.js';
+
+/* QB.bank 非响应式：注入后 bump 触发重算；state 决定是否能展示题目 */
+const bankBump = ref(0);
+const bankState = ref('idle');
+onMounted(() => {
+  hydrateBank().then(() => {
+    bankState.value = getBankState();
+    if (bankState.value === 'srv') bankBump.value++;
+  }).catch(() => { bankState.value = 'offline'; });
+});
+const hasRealBank = computed(() => { bankBump.value; return bankState.value === 'srv'; });
+const bankChecked = computed(() => bankState.value === 'srv' || bankState.value === 'empty' || bankState.value === 'offline');
 
 const KIND_LABEL = { choice: '选择题', fill_blank: '填空题', short_answer: '简答题', material: '材料题' };
 const KIND_CLS   = { choice: 'choice', fill_blank: 'fill', short_answer: 'short', material: 'material' };
@@ -23,6 +39,8 @@ const KIND_FILTERS = [
 
 /* 题目列表：题组 + 状态一次算好，模板只负责画 */
 const rows = computed(() => {
+  bankBump.value;                       /* 依赖：后端题库注入后强制重算 */
+  if (!hasRealBank.value) return [];    /* 没发布真题：不渲染 seed 假题 */
   return QB.bank
     .filter((b) => filter.value === 'all' || QB.kind(b) === filter.value)
     .map((b) => {
@@ -66,34 +84,46 @@ const rows = computed(() => {
 });
 
 const counts = computed(() => {
+  bankBump.value;
   const kinds = { choice: 0, fill_blank: 0, short_answer: 0, material: 0 };
   QB.bank.forEach((b) => { kinds[QB.kind(b)]++; });
   return kinds;
 });
 
-const ov = QB.overall();
+const ov = computed(() => { bankBump.value; return QB.overall(); });
 
-const pct = computed(() => (ov.blocks ? ov.blocksDone / ov.blocks * 100 : 0));
+const pct = computed(() => (ov.value.blocks ? ov.value.blocksDone / ov.value.blocks * 100 : 0));
 
 const subjects = computed(() => {
+  bankBump.value;
   const s = {};
   QB.bank.forEach((b) => { s[b.subject] = 1; });
   return Object.keys(s).length;
 });
 
 const meta = computed(() => (
-  ov.blocks + ' 个题组 · ' + ov.items + ' 道小题 · 覆盖 ' + subjects.value + ' 科 · 预计 35 分钟'
+  ov.value.blocks + ' 个题组 · ' + ov.value.items + ' 道小题 · 覆盖 ' + subjects.value + ' 科 · 预计 35 分钟'
 ));
 
 /* 主按钮：从第一道没做的题开始 */
-const next = computed(() => QB.bank.find((b) => QB.state(b).state !== 'done') || QB.bank[0]);
+const next = computed(() => { bankBump.value; return QB.bank.find((b) => QB.state(b).state !== 'done') || QB.bank[0]; });
 const startLabel = computed(() => (
-  ov.blocksDone && ov.blocksDone < ov.blocks ? '继续做题' : (ov.blocksDone ? '重新过一遍' : '开始做题')
+  ov.value.blocksDone && ov.value.blocksDone < ov.value.blocks ? '继续做题' : (ov.value.blocksDone ? '重新过一遍' : '开始做题')
 ));
 </script>
 
 <template>
   <div>
+    <!-- 没发布真题：空状态，绝不显示 seed 假题 -->
+    <section v-if="bankChecked && !hasRealBank" class="section reveal">
+      <div class="task-empty">
+        <div class="task-empty-ico">📭</div>
+        <p class="task-empty-t">今天还没有发布题目</p>
+        <p class="task-empty-s">题目由管理端在任务里布置，发布后这里会自动显示题库作答。</p>
+      </div>
+    </section>
+
+    <template v-if="hasRealBank">
     <!-- 今日题目 · 进度 -->
     <section class="hero reveal">
       <div class="hero-ring" :data-ring="pct" role="img" :aria-label="'今日题目进度 ' + Math.round(pct) + '%'">
@@ -197,7 +227,7 @@ const startLabel = computed(() => (
               <span class="q-state" :class="r.stateChip.cls">{{ r.stateChip.text }}</span>
             </div>
             <p class="qg-title">{{ r.material.title }}</p>
-            <p class="q-meta">{{ r.material.source }} · {{ r.material.count }} 道小题</p>
+            <p class="q-meta">{{ r.kp }}<template v-if="r.material.source"> · {{ r.material.source }}</template> · {{ r.material.count }} 道小题</p>
             <div class="qg-items">
               <span v-for="c in r.material.chips" :key="c.n" class="qgi"><b>{{ c.n }}</b>{{ c.t }}</span>
               <span class="qg-mix">{{ r.material.mixText }}</span>
@@ -221,5 +251,6 @@ const startLabel = computed(() => (
         <span class="qn-go">去作文 ›</span>
       </RouterLink>
     </section>
+    </template>
   </div>
 </template>

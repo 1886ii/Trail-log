@@ -19,6 +19,7 @@ export const NAV = [
 export const TOPBAR = {
   home:     { title: '',                sub: '记录今天的点滴' },
   daily:    { title: '每日任务',        sub: '每日题目 · 单词 · 阅读 · 作文 · 每日计算' },
+  'task-report': { title: '今日完成报告', sub: '完成度 · 题目与作答 · 采分点 · 解析' },
   practice: { title: '每日题目',        sub: '选择 · 填空 · 简答 · 材料，四类模板覆盖九科' },
   answer:   { title: '作答',            sub: '即时反馈 · 逐空讲解 · 采分点判分' },
   words:    { title: '每日必备单词',    sub: '背诵 · 检查 · 扩展' },

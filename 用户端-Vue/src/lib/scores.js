@@ -6,9 +6,10 @@
    满分按 150 分制（中考口径）。
    ============================================================ */
 import { stGet, stSet } from './storage.js';
-import { SUBJECT_LIST, SUBJECT_DEFAULT_ON, readProfile } from './profile.js';
+import { SUBJECT_LIST, readProfile } from './profile.js';
 
-const SCORES_KEY = 'xj-scores';
+/* 导出给 session.js：登录/登出时要作废跨账号缓存（xj-scores 按浏览器存、不分账号） */
+export const SCORES_KEY = 'xj-scores';
 
 export const SUBJ_COLOR = {
   '语文': 'var(--c-cn)', '数学': 'var(--c-math)', '英语': 'var(--c-en)',
@@ -26,12 +27,28 @@ export const SCORES_DEMO = [
   { name: '开学考试', date: '2026-09-04', s: { '语文': 124, '数学': 142, '英语': 135 } }
 ];
 
+/* 跟踪科目的过滤/排序基准：默认九科，后端科目表（GET /user/subject/list）
+   到达后可整体替换（setKnownSubjects）——「增加学科」候选与排序都跟它走 */
+let KNOWN = SUBJECT_LIST.slice();
+export function setKnownSubjects(list) {
+  if (Array.isArray(list) && list.length) KNOWN = list.slice();
+}
+export function knownSubjects() { return KNOWN.slice(); }
+
 export function sortSubjects(list) {
   const seen = {};
   return list.filter((n) => {
-    if (seen[n] || SUBJECT_LIST.indexOf(n) < 0) return false;
+    if (seen[n] || KNOWN.indexOf(n) < 0) return false;
     seen[n] = 1; return true;
-  }).sort((a, b) => SUBJECT_LIST.indexOf(a) - SUBJECT_LIST.indexOf(b));
+  }).sort((a, b) => KNOWN.indexOf(a) - KNOWN.indexOf(b));
+}
+
+/* 有目标分的科目名：新用户折线图只展示这些，没填就空着等添加 */
+function goalSubjects() {
+  const p = readProfile();
+  return sortSubjects((p.subjects || [])
+    .filter((s) => s && s.name && parseFloat(s.target) > 0)
+    .map((s) => s.name));
 }
 
 export function readScores() {
@@ -39,15 +56,12 @@ export function readScores() {
   try { saved = JSON.parse(stGet(SCORES_KEY) || 'null'); } catch (e) {}
   if (saved && typeof saved === 'object') {
     const subs = (Array.isArray(saved.subjects) && saved.subjects.length)
-      ? sortSubjects(saved.subjects) : SUBJECT_DEFAULT_ON.slice();
+      ? sortSubjects(saved.subjects) : goalSubjects();
     const exams = Array.isArray(saved.exams) ? saved.exams.slice() : [];
     exams.sort((a, b) => ((a.date || '') < (b.date || '') ? -1 : 1));
     return { subjects: subs, exams };
   }
-  return {
-    subjects: SUBJECT_DEFAULT_ON.slice(),
-    exams: SCORES_DEMO.map((x) => ({ name: x.name, date: x.date, s: { ...x.s } }))
-  };
+  return { subjects: goalSubjects(), exams: [] };
 }
 export function writeScores(d) { stSet(SCORES_KEY, JSON.stringify(d)); }
 

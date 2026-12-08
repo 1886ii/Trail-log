@@ -32,18 +32,43 @@ function richText(raw) {
   return escHtml(raw).replace(EMOJI_RE, '<b class="emj">$1</b>');
 }
 
+/* ---------- 头像（腾讯视频式：⚪头像 + 文字胶囊）----------
+   m.av = 头像 URL（后端弹幕 VO 将来直接带上）；
+   无 URL / 图片加载失败 → 首字母色块兜底（与顶栏同口径）。
+   兜底色不随机：按昵称 hash 取色，同人恒同色 */
+const AV_COLORS = 6;
+function avClass(m) {
+  let h = 0; const s = String(m.na || '同');
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return 'ac' + ((h % AV_COLORS) + 1);
+}
+function avHtml(m) {
+  const ch = escHtml(String(m.na || '同').trim().charAt(0).toUpperCase() || '同');
+  const cls = 'dm-av dmf ' + avClass(m);
+  if (m.av) {
+    /* img 加载失败 → 隐藏自己、露出后面的字母块兄弟节点 */
+    return '<img class="dm-av" src="' + escHtml(m.av) + '" alt="" ' +
+      'onerror="this.style.display=&quot;none&quot;;this.nextElementSibling.style.display=&quot;&quot;">' +
+      '<span class="' + cls + '" style="display:none">' + ch + '</span>';
+  }
+  return '<span class="' + cls + '">' + ch + '</span>';
+}
+
 function lanesOf(w) { return w < 500 ? 4 : 5; }
 
 const laneOf = (el) => Math.round((parseInt(el.style.top, 10) - 4) / 56);
 
-/* 造一颗弹幕节点（初次渲染与新贴共用） */
+/* 造一颗弹幕节点（初次渲染与新贴共用）
+   meta 口径：undefined/null → 用 fallbackMeta（老数据兜底）；'' → 显式无日期（服务端弹幕不带时间） */
 function makeEl(m, idx, fallbackMeta) {
   let raw = String(m.t || '');
   if (raw.length > 60) raw = raw.slice(0, 60) + '…';
+  const metaStr = m.meta === '' ? '' : (m.meta || fallbackMeta);
   const el = document.createElement('span');
-  el.className = 'dm-item mh' + ((idx % 5) + 1);
-  el.innerHTML = richText(raw) +
-    '<i class="dm-meta">' + escHtml(m.meta || fallbackMeta) + '</i>';
+  el.className = 'dm-item mh' + ((idx % 5) + 1) + (m.new ? ' dm-new' : '');
+  el.innerHTML = avHtml(m) +
+    '<span class="dm-text">' + richText(raw) + '</span>' +
+    (metaStr ? '<i class="dm-meta">' + escHtml(metaStr) + '</i>' : '');
   return el;
 }
 
@@ -104,6 +129,7 @@ function layout(wall) {
   });
 
   byLane.forEach((list) => {
+    if (!list.length) return;                          /* 空车道跳过：first/last 取不到会崩 */
     const metas = list.map((el) => ({ el, w: el.offsetWidth }));
     const dist = laneDist(W, metas.map((m) => m.w));
     const dur = DM_CROSS * dist / W;

@@ -4,8 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#F5F6F8">
+<link rel="icon" type="image/x-icon" href="favicon.ico">
 <title>记录管理 · 学迹管理端</title>
-<link rel="stylesheet" href="style.css?v=20261021c">
+<link rel="stylesheet" href="style.css?v=20261114c">
 </head>
 <body data-page="posts" data-title="记录管理" data-sub="学生端发的每一条都在这里 · 可见范围与显示状态一目了然">
 
@@ -36,6 +37,10 @@
             </div>
           </span>
         </div>
+        <div class="pttagbar">
+          <div class="pttags" id="f-tag"></div>
+          <button class="btn btn-sm btn-ghost" id="cat-mgr">分类管理</button>
+        </div>
         <div id="cards"></div>
         <p class="hint">
           点任意一条记录（或点右侧「详情」）看全文与配图。隐私口径：你可以看到全部内容（含「仅自己」），
@@ -48,20 +53,84 @@
   </div>
 </div>
 
-<script src="demo.js?v=20261021c"></script>
-<script src="admin.js?v=20261021c"></script>
+<script src="demo.js?v=20261114c"></script>
+<script src="admin.js?v=20261114c"></script>
 <script>
 (function () {
   var E = ADMIN.esc, I = ADMIN.icon;
-  var fSt = 'all', fVis = 'all';
+  var fSt = 'all', fVis = 'all', fTag = 'all';
   var students = DB.get('students', []);
   function stu(id) { return students.filter(function (s) { return s.id === id; })[0] || { name: '?', color: 'c1', initial: '?' }; }
 
+  /* ---------- 分类（全局一套，读 DB.postTags；posts.tag 存分类名） ---------- */
+  var TAG_COLORS = ['#2B6CF6', '#12A150', '#F5A524', '#E5484D', '#8B5CF6', '#0EA5E9', '#EC4899', '#64748B'];
+  var TAG_MAX = 10, TAG_NAME_MAX = 8;
+
+  function tags() {
+    return DB.get('postTags', []).slice().sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
+  }
+  function tagOf(name) {
+    return tags().filter(function (t) { return t.name === name; })[0] || null;
+  }
+  function tagCount(name) {
+    return DB.get('posts', []).filter(function (p) { return (p.tag || '') === name; }).length;
+  }
+  function saveTags(list) {
+    list.forEach(function (t, i) { t.order = i + 1; });
+    DB.set('postTags', list);
+  }
+  function tagChip(name, extraCls) {
+    var t = tagOf(name);
+    return '<span class="chip ' + (extraCls || '') + '">' +
+      (t ? '<i class="ptdot" style="background:' + E(t.color) + '"></i>' : '') +
+      E(name || '未分类') + '</span>';
+  }
+  /* 详情里的分类下拉：只列启用中的分类 + 当前值（停用或已不在表里也要能显示） */
+  function tagOptions(cur) {
+    var list = tags();
+    var known = list.some(function (t) { return t.name === cur; });
+    var opts = '';
+    if (!cur) opts += '<option value="" selected>未分类</option>';
+    list.forEach(function (t) {
+      if (!t.on && t.name !== cur) return;
+      opts += '<option value="' + E(t.name) + '"' + (t.name === cur ? ' selected' : '') + '>' +
+        E(t.name) + (t.on ? '' : '（已停用）') + '</option>';
+    });
+    if (cur && !known) opts += '<option value="' + E(cur) + '" selected>' + E(cur) + '</option>';
+    if (cur) opts += '<option value="">未分类</option>';
+    return opts;
+  }
+
+  /* 分类筛选行：全部 / 各分类（带条数）/ 未分类 */
+  function paintTags() {
+    var posts = DB.get('posts', []);
+    var list = tags();
+    var names = list.map(function (t) { return t.name; });
+    var none = posts.filter(function (p) { return !p.tag || names.indexOf(p.tag) < 0; }).length;
+    var html = '<button class="pttag' + (fTag === 'all' ? ' on' : '') + '" data-tag="all">全部分类<i>' + posts.length + '</i></button>';
+    list.forEach(function (t) {
+      var n = posts.filter(function (p) { return p.tag === t.name; }).length;
+      if (!t.on && !n) return;               /* 停用且没记录：筛选行不占位 */
+      html += '<button class="pttag' + (fTag === t.name ? ' on' : '') + (t.on ? '' : ' off') +
+        '" data-tag="' + E(t.name) + '">' +
+        '<i class="ptdot" style="background:' + E(t.color) + '"></i>' + E(t.name) + '<i>' + n + '</i></button>';
+    });
+    if (none) {
+      html += '<button class="pttag' + (fTag === '__none__' ? ' on' : '') + '" data-tag="__none__">' +
+        '<i class="ptdot" style="background:var(--border-2)"></i>未分类<i>' + none + '</i></button>';
+    }
+    document.getElementById('f-tag').innerHTML = html;
+  }
+
   function render() {
     var posts = DB.get('posts', []);
+    var names = tags().map(function (t) { return t.name; });
     var rows = posts.filter(function (p) {
       if (fSt !== 'all' && p.status !== fSt) return false;
       if (fVis !== 'all' && p.vis !== fVis) return false;
+      if (fTag === '__none__') {
+        if (p.tag && names.indexOf(p.tag) >= 0) return false;
+      } else if (fTag !== 'all' && p.tag !== fTag) return false;
       return true;
     }).sort(function (a, b) { return b.at - a.at; });
 
@@ -87,7 +156,7 @@
             '<div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">' +
               '<span style="font-size:13.5px;font-weight:600">' + E(s.name) + '</span>' +
               '<span class="muted" style="font-size:12px">' + ADMIN.ago(p.at) + '</span>' +
-              '<span class="chip">' + E(p.tag) + '</span>' +
+              tagChip(p.tag) +
               '<span class="chip ' + visChip + '">' + I(p.vis === '仅自己' ? 'eyeOff' : 'eye') + E(p.vis) + '</span>' +
               '<span class="chip ' + (p.status === '已隐藏' ? 'warn' : 'ok') + '">' + E(p.status) + '</span>' +
             '</div>' +
@@ -132,9 +201,14 @@
             '<div class="row-meta">' + E(s.name) + ' · ' + E(p.id) + ' · ' + ADMIN.ago(p.at) + '发布</div>' +
           '</div></div>' +
         '<div class="chipline" style="margin-bottom:12px">' +
-          '<span class="chip">' + E(p.tag) + '</span>' +
+          tagChip(p.tag) +
           '<span class="chip ' + visChip + '">' + I(p.vis === '仅自己' ? 'eyeOff' : 'eye') + E(p.vis) + '</span>' +
           '<span class="chip ' + stChip + '">' + E(p.status) + '</span>' +
+        '</div>' +
+        '<div class="field" style="margin-bottom:14px">' +
+          '<label>分类</label>' +
+          '<select class="sel" id="pc-tag">' + tagOptions(p.tag) + '</select>' +
+          '<p class="hint">改这里只动这一条；要一次改一批，去「分类管理」里点「迁移 N 条」。</p>' +
         '</div>' +
         '<div class="q-prev" style="line-height:1.95;white-space:pre-wrap">' + E(p.text) + '</div>' +
         phHTML +
@@ -150,6 +224,16 @@
         '<button class="btn" data-x="no">关闭</button>',
       onMount: function (d) {
         d.querySelector('[data-x="no"]').addEventListener('click', ADMIN.closeDrawer);
+        var pc = d.querySelector('#pc-tag');
+        if (pc) pc.addEventListener('change', function () {
+          var posts = DB.get('posts', []);
+          var target = posts.filter(function (x) { return x.id === p.id; })[0];
+          if (!target) return;
+          target.tag = pc.value || '';
+          DB.set('posts', posts);
+          ADMIN.toast(target.tag ? '已归到「' + target.tag + '」' : '已移到「未分类」');
+          paintTags(); render();
+        });
         var h = d.querySelector('[data-x="hide"]');
         if (h) h.addEventListener('click', function () {
           p.status = '已隐藏'; DB.set('posts', DB.get('posts', []));
@@ -163,6 +247,235 @@
       }
     });
   }
+
+  /* ---------- 分类管理抽屉 ---------- */
+  function paintCatList(d) {
+    var list = tags();
+    var box = d.querySelector('#cat-list');
+    if (!list.length) {
+      box.innerHTML = '<div class="cu-empty">还没有分类，先在下面加一个</div>';
+      return;
+    }
+    box.innerHTML = list.map(function (t, i) {
+      var n = tagCount(t.name);
+      return '<div class="ptcat-row" data-id="' + E(t.id) + '">' +
+        '<span class="ptcat-dot" style="background:' + E(t.color) + '"></span>' +
+        '<div class="ptcat-main">' +
+          '<div class="ptcat-name">' + E(t.name) +
+            (t.on ? '' : '<span class="chip line" style="margin-left:6px">已停用</span>') + '</div>' +
+          '<div class="ptcat-sub">' + n + ' 条记录' + (t.note ? ' · ' + E(t.note) : '') + '</div>' +
+        '</div>' +
+        '<label class="switch" title="学生端发帖时是否可选">' +
+          '<input type="checkbox" data-c="on"' + (t.on ? ' checked' : '') + '><span class="track"></span>' +
+        '</label>' +
+        '<div class="ptcat-acts">' +
+          '<button class="btn btn-xs btn-ghost" data-c="up"' + (i === 0 ? ' disabled' : '') + ' title="上移">↑</button>' +
+          '<button class="btn btn-xs btn-ghost" data-c="down"' + (i === list.length - 1 ? ' disabled' : '') + ' title="下移">↓</button>' +
+          '<button class="btn btn-xs btn-ghost" data-c="edit">' + I('pen') + '编辑</button>' +
+          (n ? '<button class="btn btn-xs btn-ghost" data-c="move">' + I('layers') + '迁移 ' + n + ' 条</button>' : '') +
+          '<button class="btn btn-xs btn-ghost" data-c="del"' +
+            (n ? ' disabled title="该分类下还有 ' + n + ' 条记录，先迁移再删"' : ' title="删除分类"') + '>' +
+            I('trash') + '</button>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+  }
+
+  function addCat(d) {
+    var inp = d.querySelector('#cat-new');
+    var tip = d.querySelector('#cat-tip');
+    var name = (inp.value || '').trim();
+    var list = tags();
+    tip.textContent = '';
+    if (!name) { tip.textContent = '先给分类起个名字'; inp.focus(); return; }
+    if (name.length > TAG_NAME_MAX) { tip.textContent = '名称最多 ' + TAG_NAME_MAX + ' 个字'; return; }
+    if (list.length >= TAG_MAX) { tip.textContent = '最多 ' + TAG_MAX + ' 个分类'; return; }
+    if (list.some(function (t) { return t.name === name; })) { tip.textContent = '已经有同名分类了'; return; }
+    var used = list.map(function (t) { return t.color; });
+    var color = TAG_COLORS.filter(function (c) { return used.indexOf(c) < 0; })[0] ||
+      TAG_COLORS[list.length % TAG_COLORS.length];
+    list.push({ id: 'PT-' + Math.random().toString(36).slice(2, 8), name: name, color: color,
+      order: list.length + 1, on: true, note: '' });
+    saveTags(list);
+    inp.value = '';
+    paintCatList(d); paintTags(); render();
+    ADMIN.toast('已添加「' + name + '」');
+    inp.focus();
+  }
+
+  function editCat(t, d) {
+    var picked = t.color, hit = 0;
+    ADMIN.modal({
+      title: '编辑分类',
+      body:
+        '<div class="field"><label>名称</label>' +
+          '<input class="inp" id="ec-name" maxlength="' + TAG_NAME_MAX + '" value="' + E(t.name) + '"></div>' +
+        '<div class="field" style="margin-top:12px"><label>颜色</label><div class="ptcolors" id="ec-colors">' +
+          TAG_COLORS.map(function (c) {
+            return '<button type="button" class="ptcolor' + (c === picked ? ' on' : '') +
+              '" data-c="' + c + '" style="background:' + c + '" aria-label="' + c + '"></button>';
+          }).join('') +
+        '</div></div>' +
+        '<div class="field" style="margin-top:12px"><label>说明（选填）</label>' +
+          '<input class="inp" id="ec-note" maxlength="20" value="' + E(t.note || '') + '" placeholder="给学生看的一句话"></div>' +
+        '<label class="switch" style="margin-top:14px"><input type="checkbox" id="ec-on"' +
+          (t.on ? ' checked' : '') + '><span class="track"></span><span class="sw-txt">学生端可选</span></label>' +
+        '<p class="hint" id="ec-tip" style="color:var(--warn)"></p>',
+      foot: '<button class="btn" data-x="no">取消</button><button class="btn btn-primary" data-x="ok">保存</button>',
+      onMount: function (m) {
+        var tip = m.querySelector('#ec-tip');
+        m.querySelector('[data-x="no"]').addEventListener('click', ADMIN.closeModal);
+        m.querySelector('#ec-colors').addEventListener('click', function (e) {
+          var b = e.target.closest('.ptcolor');
+          if (!b) return;
+          picked = b.getAttribute('data-c');
+          m.querySelectorAll('.ptcolor').forEach(function (x) { x.classList.remove('on'); });
+          b.classList.add('on');
+        });
+        m.querySelector('[data-x="ok"]').addEventListener('click', function () {
+          var name = (m.querySelector('#ec-name').value || '').trim();
+          var list = tags();
+          tip.textContent = '';
+          if (!name) { tip.textContent = '名称不能为空'; return; }
+          if (name.length > TAG_NAME_MAX) { tip.textContent = '名称最多 ' + TAG_NAME_MAX + ' 个字'; return; }
+          if (list.some(function (x) { return x.id !== t.id && x.name === name; })) {
+            tip.textContent = '已经有同名分类了'; return;
+          }
+          var old = t.name;
+          if (name !== old) {
+            /* 改名必须连带改记录上的 tag，否则历史记录会变成无主分类 */
+            var posts = DB.get('posts', []);
+            posts.forEach(function (p) { if ((p.tag || '') === old) { p.tag = name; hit++; } });
+            if (hit) DB.set('posts', posts);
+            if (fTag === old) fTag = name;
+          }
+          t.name = name;
+          t.color = picked;
+          t.note = (m.querySelector('#ec-note').value || '').trim();
+          t.on = m.querySelector('#ec-on').checked;
+          saveTags(list);
+          ADMIN.closeModal(); paintCatList(d); paintTags(); render();
+          ADMIN.toast(name !== old ? '已保存，' + hit + ' 条记录同步改名' : '已保存');
+        });
+      }
+    });
+  }
+
+  function delCat(d, id) {
+    var t = tags().filter(function (x) { return x.id === id; })[0];
+    if (!t) return;
+    var n = tagCount(t.name);
+    if (n) { ADMIN.toast('「' + t.name + '」还有 ' + n + ' 条记录，先迁移再删', 'warn'); return; }
+    ADMIN.confirm({
+      title: '删除分类「' + t.name + '」？', ok: '删除', danger: true,
+      text: '这个分类下没有记录，删除不影响任何内容。',
+      onOk: function () {
+        saveTags(tags().filter(function (x) { return x.id !== id; }));
+        if (fTag === t.name) fTag = 'all';
+        paintCatList(d); paintTags(); render();
+        ADMIN.toast('已删除');
+      }
+    });
+  }
+
+  function moveCat(t, d) {
+    var targets = tags().filter(function (x) { return x.name !== t.name; });
+    if (!targets.length) { ADMIN.toast('只有一个分类，没地方可迁', 'warn'); return; }
+    var n = tagCount(t.name);
+    ADMIN.modal({
+      title: '迁移「' + t.name + '」下的记录',
+      body: '<p style="font-size:13.5px;line-height:1.7">把 <b>' + n + '</b> 条记录整体改到：</p>' +
+        '<div class="field" style="margin-top:12px"><select class="sel" id="mv-to">' +
+          targets.map(function (x) {
+            return '<option value="' + E(x.name) + '">' + E(x.name) + (x.on ? '' : '（已停用）') + '</option>';
+          }).join('') +
+        '</select></div>' +
+        '<p class="hint">迁移后「' + E(t.name) + '」下没有记录，就可以删除了。</p>',
+      foot: '<button class="btn" data-x="no">取消</button><button class="btn btn-primary" data-x="ok">确认迁移</button>',
+      onMount: function (m) {
+        m.querySelector('[data-x="no"]').addEventListener('click', ADMIN.closeModal);
+        m.querySelector('[data-x="ok"]').addEventListener('click', function () {
+          var to = m.querySelector('#mv-to').value;
+          var posts = DB.get('posts', []), hit = 0;
+          posts.forEach(function (p) { if ((p.tag || '') === t.name) { p.tag = to; hit++; } });
+          DB.set('posts', posts);
+          ADMIN.closeModal(); paintCatList(d); paintTags(); render();
+          ADMIN.toast('已迁移 ' + hit + ' 条到「' + to + '」');
+        });
+      }
+    });
+  }
+
+  function openCatMgr() {
+    ADMIN.drawer({
+      title: '分类管理', wide: true,
+      body:
+        '<p class="hint" style="margin-bottom:14px">分类全局一套：这里「学生端可选」的分类，就是学生发记录时能选的分类。' +
+          '停用后学生端不再出现，历史记录保留原分类；分类下还有记录时不能删除，可以先迁移。</p>' +
+        '<div id="cat-list"></div>' +
+        '<div class="cu-fold"><span class="line"></span><span class="muted">新增分类</span><span class="line"></span></div>' +
+        '<div class="input-row" style="margin-top:12px">' +
+          '<input class="inp" id="cat-new" maxlength="' + TAG_NAME_MAX + '" placeholder="比如「运动打卡」">' +
+          '<button class="btn btn-primary" id="cat-add">添加</button>' +
+        '</div>' +
+        '<p class="hint">名称 1–' + TAG_NAME_MAX + ' 个字，最多 ' + TAG_MAX + ' 个分类。新分类默认启用、排在最后。</p>' +
+        '<p class="hint" id="cat-tip" style="color:var(--warn);margin-top:2px"></p>',
+      foot: '<button class="btn" data-x="no">关闭</button>',
+      onMount: function (d) {
+        d.querySelector('[data-x="no"]').addEventListener('click', ADMIN.closeDrawer);
+        d.querySelector('#cat-add').addEventListener('click', function () { addCat(d); });
+        d.querySelector('#cat-new').addEventListener('keydown', function (e) {
+          if (e.key === 'Enter') { e.preventDefault(); addCat(d); }
+        });
+        var listBox = d.querySelector('#cat-list');
+        listBox.addEventListener('click', function (e) {
+          var b = e.target.closest('button[data-c]');
+          if (!b || b.disabled) return;
+          var row = b.closest('.ptcat-row');
+          var id = row && row.getAttribute('data-id');
+          var act = b.getAttribute('data-c');
+          var list = tags();
+          var idx = -1;
+          list.forEach(function (x, i) { if (x.id === id) idx = i; });
+          if (idx < 0) return;
+          var t = list[idx];
+          if (act === 'up' || act === 'down') {
+            var j = act === 'up' ? idx - 1 : idx + 1;
+            if (j < 0 || j >= list.length) return;
+            list.splice(j, 0, list.splice(idx, 1)[0]);
+            saveTags(list); paintCatList(d); paintTags(); render();
+          } else if (act === 'edit') {
+            editCat(t, d);
+          } else if (act === 'del') {
+            delCat(d, id);
+          } else if (act === 'move') {
+            moveCat(t, d);
+          }
+        });
+        listBox.addEventListener('change', function (e) {
+          var cb = e.target.closest('input[data-c="on"]');
+          if (!cb) return;
+          var id = cb.closest('.ptcat-row').getAttribute('data-id');
+          var list = tags();
+          var t = list.filter(function (x) { return x.id === id; })[0];
+          if (!t) return;
+          t.on = cb.checked;
+          saveTags(list); paintTags(); render();
+          ADMIN.toast(t.on ? '「' + t.name + '」学生端可选' : '「' + t.name + '」已停用');
+        });
+        paintCatList(d);
+      }
+    });
+  }
+
+  document.getElementById('f-tag').addEventListener('click', function (e) {
+    var b = e.target.closest('.pttag');
+    if (!b) return;
+    fTag = b.getAttribute('data-tag');
+    paintTags(); render();
+  });
+  document.getElementById('cat-mgr').innerHTML = I('layers') + '分类管理';
+  document.getElementById('cat-mgr').addEventListener('click', openCatMgr);
 
   document.getElementById('cards').addEventListener('click', function (e) {
     var b = e.target.closest('button[data-act]');
@@ -196,6 +509,7 @@
 
   ADMIN.seg('#f-st', function (v) { fSt = v; render(); });
   ADMIN.seg('#f-vis', function (v) { fVis = v; render(); });
+  paintTags();
   render();
 })();
 </script>

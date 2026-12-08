@@ -9,10 +9,11 @@ export const TAGS = ['全部', '图文记录', '学习笔记', '随感'];
 export const TAG_COLOR = { '图文记录': '#6C8DFF', '学习笔记': '#3DD68C', '随感': '#FFB65C' };
 export const TAG_CHAR = { '图文记录': '图', '学习笔记': '笔', '随感': '随' };
 
+/* 可见范围两档口径（2026-11-12 定，对齐后端 post.visibility 0/1）：
+   0 = 公开（全部可见）/ 1 = 仅自己。发布页 PostView 的 VIS_CODE 同一套 */
 export const VIS = [
-  { v: '仅自己', ico: '🔒', cls: 'me', desc: '只有你自己能看到这条记录' },
-  { v: '家人可见', ico: '👪', cls: 'fam', desc: '家长端可见，其他人看不到' },
-  { v: '公开', ico: '🌐', cls: 'pub', desc: '所有人都能看到这条记录' }
+  { v: '仅自己', ico: '🔒', cls: 'me',  desc: '只有你自己能看到这条记录' },
+  { v: '公开',   ico: '🌐', cls: 'pub', desc: '所有人都能看到这条记录' }
 ];
 
 export function visMeta(v) {
@@ -32,6 +33,18 @@ export function htmlToText(html) {
   d.innerHTML = html || '';
   d.querySelectorAll('img').forEach((im) => im.remove());
   return (d.textContent || '').replace(/\s+/g, ' ').trim();
+}
+
+/* 折叠态展示版：只给「没展开」的卡片用，h1/h2 剥掉（卡片里大字号标题和
+   post-title-line 打架）；展开态必须用原串全量渲染，一字不能删。
+   delta 是唯一真源，这里只做渲染层过滤，不动存储。无 h1/h2 时原串返回（零开销） */
+export function bodyHtml(html) {
+  const raw = html || '';
+  if (!/<h[12][\s>]/i.test(raw)) return raw;
+  const d = document.createElement('div');
+  d.innerHTML = raw;
+  d.querySelectorAll('h1,h2').forEach((el) => el.remove());
+  return d.innerHTML;
 }
 
 export function imgCount(p) {
@@ -56,6 +69,21 @@ export function esc(s) {
 }
 
 export function pidOf(p, i) { return p.id != null ? String(p.id) : 'i' + i; }
+
+/* 服务端 createTime（ISO "2026-11-12T07:30:00"）→ 卡片口径：
+   今天 HH:mm / 昨天 HH:mm / M 月 D 日 HH:mm（跨年补年份） */
+export function fmtTime(s) {
+  const d = new Date(s);
+  if (!s || isNaN(d.getTime())) return String(s || '');
+  const now = new Date();
+  const ymd = (x) => x.getFullYear() + '-' + x.getMonth() + '-' + x.getDate();
+  const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  if (ymd(d) === ymd(now)) return '今天 ' + hm;
+  const yest = new Date(now.getTime() - 864e5);
+  if (ymd(d) === ymd(yest)) return '昨天 ' + hm;
+  const base = (d.getMonth() + 1) + ' 月 ' + d.getDate() + ' 日';
+  return d.getFullYear() === now.getFullYear() ? base + ' ' + hm : d.getFullYear() + ' 年 ' + base;
+}
 
 /* 演示图片：本地 SVG 渐变远山。data URI 里裸 # 会被当 fragment → 必须 %23 */
 export function demoImg(c1, c2, c3) {
@@ -84,7 +112,7 @@ export function seedDemoPosts() {
   const p4 = demoImg('#E8D8FF', '#A07BD8', '#30245E');
   const p5 = demoImg('#FFE9C4', '#F0B060', '#6A3A28');
   return [
-    { id: 1756600000000, time: '8月 31日', tag: '图文记录', title: '第一次搭纸桥', likes: 12, cmts: [], vis: '家人可见',
+    { id: 1756600000000, time: '8月 31日', tag: '图文记录', title: '第一次搭纸桥', likes: 12, cmts: [], vis: '公开',
       cover: p1, html: '用报纸和胶带搭了一座纸桥，压了三本字典还没塌。<img src="' + p1 + '">' },
     { id: 1757600000000, time: '9月 12日', tag: '学习笔记', title: '英语不规则动词表', likes: 9, cmts: [], vis: '仅自己',
       html: '把过去式和过去分词整理成一张表，明天默写。' },

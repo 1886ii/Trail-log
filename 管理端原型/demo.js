@@ -72,9 +72,13 @@ window.DB = (function () {
      - 年级统一「初一 / 初二 / 初三」= 学生年级；书目、词书里的「七年级上」是教材分册，两回事
      - subjects 九科表是唯一真源；subject / target 是给题库、出题页读的兼容派生值，写库前由 stuSync 同步
      ------------------------------------------------------------ */
-  var STU_GRADES   = ['初一', '初二', '初三'];
+  /* 年级 1–12：一年级～六年级 / 初一～初三 / 高一～高三（2026-11-11 扩，grade 编码 = (年级-1)*2+学期序，1–24） */
+  var STU_GRADES   = ['一年级', '二年级', '三年级', '四年级', '五年级', '六年级',
+                      '初一', '初二', '初三', '高一', '高二', '高三'];
   var STU_TERMS    = ['上学期', '下学期'];
-  var STU_EDITIONS = ['人教版', '北师大版', '苏科版', '沪科版', '外研版'];
+  /* 教材版本（数学）：下标即后端 version 编码 0–8，前端写死不进库 */
+  var STU_EDITIONS = ['人教版', '北师大版', '苏教版', '青岛版（六三制）', '青岛版（五四制）',
+                      '西师版', '沪教版', '冀教版', '湘教版'];
   var STU_GENDERS  = ['男', '女', '不填'];
   var STU_RESTDAYS = ['周六', '周日', '不休息'];
   var STU_COUNTS   = ['5', '10', '15', '20'];
@@ -83,10 +87,10 @@ window.DB = (function () {
   var SUBJ_ALL = ['语文', '数学', '英语', '物理', '化学', '生物', '历史', '道法', '地理'];
   var SUBJ_ON_DEFAULT = ['语文', '数学', '英语'];    /* 首期只开三主科 */
 
-  /* 口径别名：老库里的「七年级」就是初一；「部编/统编」统一并到人教版 */
-  var GRADE_ALIAS = { '六年级': '初一', '七年级': '初一', '八年级': '初二', '九年级': '初三' };
+  /* 口径别名：老库/教材分册叫法 → 年级（六年级现在是合法年级，不再别名） */
+  var GRADE_ALIAS = { '七年级': '初一', '八年级': '初二', '九年级': '初三' };
   var EDITION_ALIAS = { '人教': '人教版', '部编': '人教版', '统编': '人教版',
-                        '北师大': '北师大版', '外研': '外研版', '苏教': '苏科版', '沪科': '沪科版' };
+                        '北师大': '北师大版', '苏教': '苏教版', '沪教': '沪教版' };
   function normGrade(g) {
     if (STU_GRADES.indexOf(g) >= 0) return g;
     return GRADE_ALIAS[g] || '初一';
@@ -751,7 +755,7 @@ nextAt: now + 2 * day, status: 'open', note: '' }
         perm: permNew('learn', now - 4 * day) },
       { id: 's3', name: '小舟', initial: '舟', color: 'c4', avatar: '',
         realName: '', gender: '男', signature: '',
-        grade: '初一', term: '上学期', edition: '苏科版',
+        grade: '初一', term: '上学期', edition: '苏教版',
         school: '实验中学', cls: '初一(5)班',
         unit: '七上 · 第三单元',
         subjects: subjSet('语文', { 语文: 88, 数学: 95 }, ['语文', '数学']),
@@ -893,7 +897,7 @@ nextAt: now + 2 * day, status: 'open', note: '' }
         stem: '计算 −3 + 5 × (−2) = （　）',
         options: ['−13', '−4', '4', '13'], answer: 'A', expl: '先乘后加：5 × (−2) = −10，−3 + (−10) = −13。',
         used: 0, right: 0, rejectReason: '与题库已有题目重复（Q-0872）', rejectedAt: now - 25 * hour },
-      { id: 'Q-1052', subject: '英语', type: 'T3', kp: '九上 · 写作 · 段落表达', grade: '初三', star: 2, difficulty: '中',
+      { id: 'Q-1052', subject: '英语', type: 'T3', kp: '作文 · 九上 · 段落表达', grade: '初三', star: 2, difficulty: '中',
         score: 6, status: 'approved', conf: 0.90, source: '手动', by: '我 · 手动录入', at: now - 4 * day,
         stem: '用 3–5 句话介绍你最喜欢的一本书，说明书名、作者和喜欢的原因。',
         points: [{ label: '写出书名与作者', k: ['book', 'author'] }, { label: '给出至少两条理由', k: ['because', 'reason'] }],
@@ -943,7 +947,25 @@ nextAt: now + 2 * day, status: 'open', note: '' }
         stem: '已知一次函数 y = kx + b 的图象经过点 (0, 3) 和 (2, −1)，求 k、b 的值，并说明该函数图象经过哪些象限。',
         points: [{ label: '由 (0,3) 得 b = 3', k: ['3'] }, { label: '求出 k = −2', k: ['-2', '−2'] },
                  { label: '说明图象过第一、二、四象限', k: ['一', '四'] }],
-        expl: 'b = 3；2k + 3 = −1 → k = −2。k<0 且 b>0，图象过第一、二、四象限。', used: 13, right: 0.72 }
+        expl: 'b = 3；2k + 3 = −1 → k = −2。k<0 且 b>0，图象过第一、二、四象限。', used: 13, right: 0.72 },
+      /* 整本书阅读 · 读后题（VER 16：章节配题从手写改为引用题库，这三道与《骆驼祥子》配套） */
+      { id: 'Q-1071', subject: '语文', type: 'T1', kp: '整本书阅读 · 骆驼祥子', grade: '初一', star: 2, difficulty: '易',
+        score: 3, status: 'approved', conf: 1, source: '手动', by: '我 · 手动录入', at: now - day,
+        stem: '祥子攒了整整三年，终于买上了第一辆属于自己的车。这辆车对祥子来说，最主要的意味是（　）',
+        options: ['改变命运的希望与做人的尊严', '一件转手就能赚钱的货物', '送给刘四爷的寿礼', '替曹先生家代步的工具'],
+        answer: 'A', expl: '车是祥子全部的梦想：有了车就有了独立与尊严，不用再看车厂老板的脸色。', used: 0, right: 0 },
+      { id: 'Q-1072', subject: '语文', type: 'T2', kp: '整本书阅读 · 骆驼祥子', grade: '初一', star: 2, difficulty: '易',
+        score: 3, status: 'approved', conf: 1, source: '手动', by: '我 · 手动录入', at: now - day,
+        stem: '祥子辛苦攒下的积蓄，被{{1}}敲诈得一干二净，他开始怀疑「要强」到底有没有用。',
+        blanks: ['孙侦探'], answer: '孙侦探',
+        expl: '孙侦探以「通匪」相要挟，把祥子第二次买车的希望敲诈殆尽。', used: 0, right: 0 },
+      { id: 'Q-1073', subject: '语文', type: 'T3', kp: '整本书阅读 · 骆驼祥子', grade: '初一', star: 2, difficulty: '中',
+        score: 6, status: 'approved', conf: 1, source: '手动', by: '我 · 手动录入', at: now - day,
+        stem: '祥子和虎妞的这场婚姻，主动权在谁手里？从哪些细节看出来？',
+        points: [{ label: '点出主动权在虎妞（设计、出钱、操办）', k: ['虎妞', '假孕', '设计', '算计', '主动'] },
+                 { label: '点出祥子是被动接受', k: ['被动', '圈套', '无奈', '接受'] },
+                 { label: '点出祥子的自尊受挫', k: ['自尊', '憋', '屈', '没脸'] }],
+        expl: '主动权在虎妞手里：假孕是她的设计，婚事是她出钱操办；祥子是被拖进去的，心里憋屈又无力反抗。', used: 0, right: 0 }
     ];
 
     /* ---------- 阅读书单（管理端下发，用户端「阅读」页消费） ---------- */
@@ -1117,6 +1139,14 @@ nextAt: now + 2 * day, status: 'open', note: '' }
         text: '用报纸和胶带搭了一座纸桥，压了三本字典还没塌。' }
     ];
 
+    /* ---------- 记录分类（VER 15）：全局一套，学生端发帖时的分类选项读这里 ----------
+       name 是 posts.tag 的取值，改名时要连带更新 posts.tag（页面里做，不在这里） */
+    var postTags = [
+      { id: 'PT-1', name: '图文记录', color: '#2B6CF6', order: 1, on: true, note: '图文并茂的日常记录' },
+      { id: 'PT-2', name: '学习笔记', color: '#12A150', order: 2, on: true, note: '知识点整理、读书笔记' },
+      { id: 'PT-3', name: '随感', color: '#F5A524', order: 3, on: true, note: '短句、心情、随手记' }
+    ];
+
     /* ---------- 作答记录 + 错题本（种子生成见文件下方 seedSubs / seedMistakes，
        老库迁移走同一份逻辑，不重复写两遍数据） ---------- */
     var submissions = seedSubs(qbank, now);
@@ -1171,7 +1201,7 @@ nextAt: now + 2 * day, status: 'open', note: '' }
     return {
       students: students, tasks: tasks, qbank: qbank, books: books, words: words,
       wordbooks: wordbooks,
-      essays: essays, posts: posts,
+      essays: essays, posts: posts, postTags: postTags,
       submissions: submissions, mistakes: mistakes,
       mastery: mastery, weak: weak, activity: activity,
       logs: logs, settings: settings, featured: featuredSeed(now, essays),
@@ -1180,7 +1210,7 @@ nextAt: now + 2 * day, status: 'open', note: '' }
   }
 
   /* ---------- 版本与迁移：VER 变更时不清库，只补字段 ---------- */
-  var VER = 14;
+  var VER = 16;
 
   /* 章节稳定 id：正文键按 bookId-uid 定位，所以章节标题能改、能调序，uid 不能变 */
   function mkUid() {
@@ -1406,6 +1436,58 @@ nextAt: now + 2 * day, status: 'open', note: '' }
         if (p.status === '被举报') { p.status = '正常'; changed = true; }
       });
     }
+    if (v < 15) {
+      /* 记录分类独立成表（VER 15）：原先分类只是 posts.tag 上的一串字，
+         现在变成可维护的集合（名称 / 颜色 / 排序 / 启停），学生端发帖的
+         分类选项也读这一份。老库按已有 tag 补建，避免出现「无主分类」——
+         分类表里没有的 tag 一律追加，历史记录不会失去归属。 */
+      if (!d.postTags || !d.postTags.length) {
+        d.postTags = [
+          { id: 'PT-1', name: '图文记录', color: '#2B6CF6', order: 1, on: true, note: '图文并茂的日常记录' },
+          { id: 'PT-2', name: '学习笔记', color: '#12A150', order: 2, on: true, note: '知识点整理、读书笔记' },
+          { id: 'PT-3', name: '随感', color: '#F5A524', order: 3, on: true, note: '短句、心情、随手记' }
+        ];
+      }
+      var knownTag = {}, maxOrder = 0;
+      d.postTags.forEach(function (t) {
+        t.color = t.color || '#2B6CF6';
+        t.on = t.on !== false;
+        t.order = +t.order || 0;
+        t.note = t.note || '';
+        if (!t.id) t.id = 'PT-' + Math.random().toString(36).slice(2, 8);
+        if (t.order > maxOrder) maxOrder = t.order;
+        if (t.name) knownTag[t.name] = 1;
+      });
+      (d.posts || []).forEach(function (p) {
+        if (!p.tag) { p.tag = ''; changed = true; }
+        if (p.tag && !knownTag[p.tag]) {
+          knownTag[p.tag] = 1;
+          maxOrder++;
+          d.postTags.push({
+            id: 'PT-' + Math.random().toString(36).slice(2, 8),
+            name: p.tag, color: '#8B5CF6', order: maxOrder, on: true, note: '升级时按历史记录补建'
+          });
+          changed = true;
+        }
+      });
+      changed = true;
+    }
+    if (v < 16) {
+      /* 读后题改从题库引用（VER 16）：章节配题不再手写「问题 + 采分点 + 参考答案」，
+         改为引用题库题目（unit.qid）。老库补 3 道整本书阅读演示题；
+         章节上已有的手写 q / points / ans 原样保留（只读展示，编辑面板里不可再新增）。 */
+      var haveQ16 = {};
+      (d.qbank || []).forEach(function (q) { haveQ16[q.id] = 1; });
+      (seed().qbank || []).forEach(function (q) {
+        if (q.kp === '整本书阅读 · 骆驼祥子' && !haveQ16[q.id]) { d.qbank.push(q); changed = true; }
+      });
+    }
+    /* 作文题按知识点「作文」识别：老缓存里这道英语作文的知识点是「…写作…」，补成含「作文」的标签（幂等） */
+    (d.qbank || []).forEach(function (q) {
+      if (q.id === 'Q-1052' && q.kp === '九上 · 写作 · 段落表达') {
+        q.kp = '作文 · 九上 · 段落表达'; changed = true;
+      }
+    });
     if (v < VER) { d.ver = VER; changed = true; }
     return changed;
   }

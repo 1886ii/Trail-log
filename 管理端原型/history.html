@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F5F6F8">
+<link rel="icon" type="image/x-icon" href="favicon.ico">
+<title>作答历史 · 学迹管理端</title>
+<link rel="stylesheet" href="style.css?v=20261114c">
+</head>
+<body data-page="history" data-title="作答历史" data-sub="学生做过的每一道题：题目 · 作答 · 答案 · 得分 · 解析 —— 只读，跨天可回看">
+
+<div class="app">
+  <aside class="sb" id="sb"></aside>
+  <div class="main">
+    <header class="tb" id="tb"></header>
+    <div class="content">
+
+      <section class="sec">
+        <div class="grid g-4" id="stats"></div>
+      </section>
+
+      <section class="sec">
+        <div class="sec-title">
+          <span>作答明细</span><span class="count" id="cnt"></span>
+          <span class="right">
+            <div class="seg" id="f-range">
+              <button data-val="7">近 7 天</button>
+              <button class="on" data-val="30">近 30 天</button>
+              <button data-val="90">近 90 天</button>
+              <button data-val="0">全部</button>
+            </div>
+            <div class="seg" id="f-ok" style="margin-left:8px">
+              <button class="on" data-val="all">全部</button>
+              <button data-val="1">答对</button>
+              <button data-val="0">答错</button>
+            </div>
+          </span>
+        </div>
+        <div id="list"></div>
+      </section>
+
+      <p class="hint">
+        这是<b>只读</b>页面 —— 学生端每次提交作答，服务端判分后记录在这里（一天一题一条，重做覆盖）。
+        切换右上角学生可看不同孩子的历史；答错的题会自动进「错题本」。
+      </p>
+
+    </div>
+  </div>
+</div>
+
+<script src="demo.js?v=20261114c"></script>
+<script src="admin.js?v=20261114c"></script>
+<script>
+(function () {
+  /* ============================================================
+     作答历史（服务端真源）
+     ------------------------------------------------------------
+     数据源：GET /admin/problem/records?userId=<数字uid>&days=<n>
+     后端按学生 + 天数返回作答流水（含题面/作答/答案/解析/得分）。
+     判分结果是服务端写回 submit JSON 的，这里只读不再自己判。
+     接口失败/未连通 → 明确提示，绝不回落本地演示数据。
+     学生用右上角全局选择器切换（切换后本页自动重查）。
+     ============================================================ */
+  var E = ADMIN.esc, I = ADMIN.icon;
+  var OPT = ['A', 'B', 'C', 'D', 'E', 'F'];
+  var FROM = { practice: '每日题目', wrong: '错题复习', calc: '计算题' };
+
+  var days = 30, fOk = 'all';
+  var all = [];          /* 服务端归一化后的行 */
+  var err = '';          /* 请求失败提示（空 = 正常） */
+
+  var stu = null, uid = null;
+  function resolveStu() {
+    stu = ADMIN.currentStudent();
+    uid = stu && /^\d+$/.test(String(stu.uid || '')) ? stu.uid : null;
+  }
+
+  /* ---------- 后端行归一化（与今日完成报告同口径） ---------- */
+  function idLetter(idx) { return OPT[idx] || ('?' + idx); }
+  function idToLetter(v) { var m = String(v).match(/^o(\d+)$/); return m ? idLetter(+m[1] - 1) : String(v); }
+  function ansText(ans) {
+    if (ans == null) return '';
+    if (Array.isArray(ans)) return ans.map(idToLetter).join('、');
+    if (typeof ans === 'object') {
+      return Object.keys(ans).sort(function (a, b) { return +a - +b; })
+        .map(function (k) { return '空' + k + ':' + ans[k]; }).join('；');
+    }
+    return String(ans);
+  }
+  function normOptions(vo) {
+    try {
+      var o = vo.options == null ? null : JSON.parse(vo.options);
+      if (Array.isArray(o)) return o.map(function (x) {
+        return typeof x === 'string' ? x : String((x && (x.text || x.label || x.content)) || '');
+      });
+    } catch (e) {}
+    return null;
+  }
+  function normAnswer(vo) {
+    var a = vo.answer == null ? '' : String(vo.answer).trim();
+    if (a.charAt(0) === '[') {
+      try {
+        var arr = JSON.parse(a);
+        if (Array.isArray(arr)) return arr.map(idToLetter).join('、');
+      } catch (e) {}
+    }
+    return a;
+  }
+  function normPoints(vo) {
+    try {
+      var p = vo.scorePoints == null ? null : JSON.parse(vo.scorePoints);
+      if (Array.isArray(p)) return p.map(function (x) { return { label: (x && (x.point || x.label)) || '' }; });
+    } catch (e) {}
+    return null;
+  }
+  function voToRow(vo) {
+    if (!vo || vo.problemId == null) return null;
+    var sub = {};
+    if (vo.submit) { try { sub = JSON.parse(vo.submit); } catch (e) {} }
+    if (Array.isArray(sub)) sub = { ans: sub.join('、') };
+    return {
+      qid: 'sv' + vo.problemId,
+      ans: ansText(sub.ans),
+      ok: !!sub.ok,
+      score: +(sub.score || 0),
+      full: +(sub.max || 0),
+      ms: +(sub.ms || 0),
+      at: vo.submitTime ? Date.parse(vo.submitTime) : Date.now(),
+      subject: vo.subjectName || sub.subject || '',
+      kp: vo.knowledgeTagName || sub.kp || '',
+      from: sub.from || 'practice',
+      typeName: vo.problemTypeName || '',
+      /* 题面随流水带回（题目/答案/解析都是服务端真源） */
+      _q: {
+        stem: vo.problem || '',
+        options: normOptions(vo),
+        answer: normAnswer(vo),
+        points: normPoints(vo),
+        expl: vo.analysis || '',
+        subject: vo.subjectName || sub.subject || '',
+        kp: vo.knowledgeTagName || sub.kp || ''
+      }
+    };
+  }
+
+  /* ---------- 拉数据 ---------- */
+  function load() {
+    err = ''; all = [];
+    if (!uid) { err = '该学生还没有数据库账号（未同步后端），暂时无法查询历史作答。'; render(); return; }
+    ADMIN.api('/admin/problem/records?userId=' + uid + '&days=' + days).then(function (list) {
+      all = (Array.isArray(list) ? list : []).map(voToRow).filter(Boolean);
+      render();
+    }).catch(function (m) {
+      err = (m && m.message) ? ('作答历史接口请求失败：' + m.message) : '作答历史接口请求失败，请确认后端已启动并已登录。';
+      render();
+    });
+  }
+
+  /* ---------- 工具 ---------- */
+  function fmtMs(ms) {
+    if (!ms) return '—';
+    var s = Math.round(ms / 1000);
+    return s < 60 ? s + ' 秒' : Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒';
+  }
+  function ymd(t) {
+    var d = new Date(t), p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+  function dayLabel(key) {
+    var d = new Date(key + 'T00:00:00');
+    var today = new Date(); today.setHours(0, 0, 0, 0);
+    var diff = Math.round((today - d) / 864e5);
+    if (diff === 0) return '今天';
+    if (diff === 1) return '昨天';
+    var wk = ['周日','周一','周二','周三','周四','周五','周六'][d.getDay()];
+    return (d.getMonth() + 1) + '月' + d.getDate() + '日 · ' + wk;
+  }
+
+  /* ---------- 渲染 ---------- */
+  function render() {
+    var shown = all.filter(function (s) { return fOk === 'all' || (fOk === '1') === !!s.ok; });
+    var right = all.filter(function (s) { return s.ok; }).length;
+    var rate = all.length ? Math.round(right * 100 / all.length) : 0;
+    var score = all.reduce(function (n, s) { return n + (+s.score || 0); }, 0);
+    var full = all.reduce(function (n, s) { return n + (+s.full || 0); }, 0);
+    var withMs = all.filter(function (s) { return s.ms; });
+    var avgMs = withMs.length ? Math.round(withMs.reduce(function (n, s) { return n + s.ms; }, 0) / withMs.length) : 0;
+    var today = all.filter(function (s) { return s.at >= new Date().setHours(0, 0, 0, 0); }).length;
+
+    document.getElementById('stats').innerHTML = [
+      ['check2', '', (days ? '近 ' + (days >= 90 ? '90' : days) + ' 天' : '累计') + '作答',
+        all.length + '<small>道</small>', '今天 ' + today + ' 道'],
+      ['target', rate >= 80 ? 'ok' : (all.length && rate < 60 ? 'warn' : ''), '正确率',
+        (all.length ? rate : '—') + '<small>' + (all.length ? '%' : '') + '</small>',
+        all.length ? right + ' 对 · ' + (all.length - right) + ' 错' : '这段时间还没做题'],
+      ['star', '', '得分', (all.length ? score : '—') + '<small>' + (all.length ? ' / ' + full : '') + '</small>',
+        all.length ? '判分由服务端完成' : '—'],
+      ['clock', '', '平均用时', avgMs ? fmtMs(avgMs) : '—', all.length ? '单题从打开到提交' : '—']
+    ].map(function (x) {
+      return '<div class="stat"><div class="stat-top"><span class="ico ' + x[1] + '">' + I(x[0]) + '</span>' + x[2] + '</div>' +
+        '<div class="stat-num">' + x[3] + '</div><div class="stat-sub">' + E(x[4]) + '</div></div>';
+    }).join('');
+
+    document.getElementById('cnt').textContent = '· ' + shown.length + ' 条' +
+      (stu ? '（' + E(stu.name) + '）' : '');
+
+    var box = document.getElementById('list');
+
+    /* 失败/无 uid：明确提示（绝不回落本地假数据） */
+    if (err) {
+      box.innerHTML = '<div class="card"><div class="empty"><div class="ico">' + I('alert') + '</div>' +
+        '<div class="empty-title">' + E(err) + '</div>' +
+        '<div class="empty-sub">确认后端已启动、已登录，且右上角学生已同步数据库后重试</div></div></div>';
+      return;
+    }
+    if (!shown.length) {
+      box.innerHTML = '<div class="card"><div class="empty"><div class="ico">' + I('check2') + '</div>' +
+        '<div class="empty-title">这段时间没有作答记录</div>' +
+        '<div class="empty-sub">换个时间范围看看，或等学生完成今日任务后回来看</div></div></div>';
+      return;
+    }
+
+    /* 按天分组（服务端已按时间倒序） */
+    var html = '', curDay = null, open = false;
+    shown.forEach(function (s, i) {
+      var day = ymd(s.at);
+      if (day !== curDay) {
+        if (open) html += '</div>';
+        var n = all.filter(function (x) { return ymd(x.at) === day; }).length;
+        html += '<div class="sec-title" style="margin:18px 0 10px"><span style="font-size:13px">' +
+          E(dayLabel(day)) + '</span><span class="count">· ' + day + ' · ' + n + ' 题</span></div>' +
+          '<div style="display:flex;flex-direction:column">';
+        curDay = day; open = true;
+      }
+      html += rowHTML(s, i);
+    });
+    if (open) html += '</div>';
+    box.innerHTML = html;
+  }
+
+  function rowHTML(s, i) {
+    var q = s._q || null;
+    var stem = q && q.stem
+      ? ADMIN.math(String(q.stem).replace(/\{\{\d+\}\}/g, '＿＿'))
+      : '（题面缺失）';
+    var typeName = s.typeName ? '<span class="chip line">' + E(s.typeName) + '</span>' : '';
+
+    /* 选择题选项标注 */
+    var optHTML = '';
+    if (q && q.options && q.options.length) {
+      var rightAns = String(q.answer || '').trim().toUpperCase();
+      var mine = String(s.ans || '').trim().toUpperCase();
+      optHTML = '<div class="rp-opts">' + q.options.map(function (o, j) {
+        var L = OPT[j] || ('?' + j);
+        var cls = L === rightAns ? 'ok' : (L === mine && L !== rightAns ? 'bad' : '');
+        return '<div class="rp-opt ' + cls + '"><b>' + L + '</b><span>' + ADMIN.math(o) + '</span>' +
+          (L === rightAns ? '<em>正确答案</em>' : '') +
+          (L === mine && L !== rightAns ? '<em>学生选的</em>' : '') + '</div>';
+      }).join('') + '</div>';
+    }
+    var points = q && q.points && q.points.length
+      ? '<div class="chipline" style="margin-top:8px">' + q.points.map(function (p) {
+          return '<span class="pill">' + E(p.label || p) + '</span>';
+        }).join('') + '</div>' : '';
+    var expl = q && q.expl
+      ? '<button class="btn btn-xs btn-ghost rp-more" data-i="' + i + '">查看解析 ▾</button>' +
+        '<div class="rp-exp" id="his-exp-' + i + '" hidden>' + ADMIN.math(q.expl) + '</div>' : '';
+
+    return '<div class="card rp-q">' +
+      '<div class="rp-q-h">' +
+        '<span class="chip brand">' + E(s.subject || '综合') + '</span>' +
+        '<span class="rp-kp">' + E(s.kp || '') + '</span>' + typeName +
+        '<span class="rp-time">' + ADMIN.ago(s.at) + ' · 来自' + E(FROM[s.from] || s.from || '作答') + '</span>' +
+        '<span class="chip ' + (s.ok ? 'ok' : 'danger') + '">' + (s.ok ? '答对' : '答错') + '</span>' +
+      '</div>' +
+      '<div class="rp-stem">' + stem + '</div>' +
+      optHTML +
+      '<div class="rp-cols">' +
+        '<div class="rp-ans mine"><div class="rp-label">学生作答</div><div>' +
+          E(String(s.ans === '' || s.ans == null ? '未作答' : s.ans)) + '</div></div>' +
+        '<div class="rp-ans right"><div class="rp-label">正确答案</div><div>' +
+          E(String((q && q.answer) || '—')) + '</div>' + points + '</div>' +
+      '</div>' +
+      '<div class="rp-score"><b>' + s.score + ' / ' + s.full + '</b> 分 · ' + E(s.qid) +
+        (s.ms ? ' · 用时 ' + fmtMs(s.ms) : '') + '</div>' +
+      expl +
+    '</div>';
+  }
+
+  /* 解析折叠 */
+  document.getElementById('list').addEventListener('click', function (e) {
+    var b = e.target.closest('.rp-more');
+    if (!b) return;
+    var exp = document.getElementById('his-exp-' + b.getAttribute('data-i'));
+    if (!exp) return;
+    exp.hidden = !exp.hidden;
+    b.textContent = exp.hidden ? '查看解析 ▾' : '收起解析 ▴';
+  });
+
+  ADMIN.seg('#f-range', function (v) { days = +v; load(); });
+  ADMIN.seg('#f-ok',    function (v) { fOk = v;    render(); });
+
+  /* 学生真源就绪后再取 uid 并查询：boot 的 srvStudents 是异步的，
+     脚本一开始就读 currentStudent 会拿到同步前的本地缓存（可能没有 uid）。 */
+  ADMIN.srvStudents().catch(function () {}).then(function () {
+    resolveStu();
+    load();
+  });
+})();
+</script>
+</body>
+</html>

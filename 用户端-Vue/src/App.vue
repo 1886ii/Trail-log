@@ -29,6 +29,10 @@ function onScroll() { stuck.value = window.scrollY > 4; }
 async function afterNav() {
   await nextTick();
   if (window.FX && window.FX.init) window.FX.init();
+  /* 有些页面的 .reveal 是接口回来后才插进 DOM 的（我的记录隧道、
+     首页分页卡片…），init 那一刻它们还不存在 —— 补一次延迟观察，
+     否则这些块会永远停在 opacity:0，看着像「页面什么都没有」 */
+  setTimeout(() => { if (window.FX && window.FX.reveal) window.FX.reveal(); }, 400);
 }
 
 onMounted(() => {

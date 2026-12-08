@@ -9,8 +9,9 @@
 import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { useRoute, RouterLink } from 'vue-router';
 import { QB } from '../lib/qbank.js';
-import { SUBJ_C, LETTER, plain, cut, ago, fmtDate } from '../lib/fmt.js';
+import { SUBJ_C, LETTER, plain, cut, ago, fmtDate, mathHTML } from '../lib/fmt.js';
 import { FX } from '../lib/fx.js';
+import { submitAttempt } from '../lib/problemApi.js';
 
 const route = useRoute();
 
@@ -86,7 +87,7 @@ function rightHTML(item) {
 function stemParts(item) {
   const blanks = item.blanks || [];
   const parts = [];
-  const s = String(item.stem || '');
+  const s = mathHTML(String(item.stem || ''));
   const re = /\{\{(\d+)\}\}/g;
   let last = 0, m;
   while ((m = re.exec(s))) {
@@ -240,11 +241,40 @@ function doSubmit() {
     at: Date.now(), from: 'review'
   });
 
-  if (g.ok) QB.mistakeRight(it.id, true);
-  else QB.mistakeWrong(it.id);
+  /* 错题本只按「最终判分」动一次（mistakeWrong 会 +1，不能重复调）：
+     服务端题 → 服务端判分回来再定；断网 / 本地演示题 → 回落本地判分。 */
+  const applyMk = (ok) => {
+    if (ok) QB.mistakeRight(it.id, true);
+    else QB.mistakeWrong(it.id);
+    mark[it.id] = ok ? 'ok' : 'bad';
+    bump.value++;
+  };
 
-  mark[it.id] = g.ok ? 'ok' : 'bad';
-  bump.value++;
+  /* 一道题一提交（单题链路）：后端题（sid=数字主键）服务端判分落库，
+     判分结果回来覆盖本地分数与错题本状态；本地演示题无 sid 跳过。 */
+  if (it.sid) {
+    submitAttempt(it.sid, {
+      ans: a, ms: 0, from: 'review',
+      subject: (cur.value.block && cur.value.block.subject) || '',
+      kp: (cur.value.block && cur.value.block.kp) || '', qid: 'sv' + it.sid
+    }).then(({ ok, vo }) => {
+      const g2 = ok && vo && vo.result;
+      if (g2) {
+        g.ok = !!g2.ok; g.score = +(g2.score || 0); g.max = +(g2.max || g.max);
+        if (g2.hits) g.hits = g2.hits.map((h) => ({ point: h }));
+        res.value = { ...g };
+        QB.save(it.id, {
+          ans: a, ok: g.ok, score: g.score, max: g.max,
+          hits: g2.hits || [], at: Date.now(), from: 'review'
+        });
+        applyMk(g.ok);
+      } else {
+        applyMk(g.ok);   // 服务端异常：按本地判分走
+      }
+    }).catch(() => { applyMk(g.ok); });
+  } else {
+    applyMk(g.ok);
+  }
 
   nextTick(() => {
     if (resEl.value && resEl.value.scrollIntoView) {
@@ -427,7 +457,7 @@ function runSelftest() {
       <div class="rv-ask">
         <!-- 选择 -->
         <template v-if="cur.item.type === 'choice'">
-          <div class="q-stem" v-html="cur.item.stem || (cur.item.blank ? '第 ' + cur.item.blank + ' 空' : '')"></div>
+          <div class="q-stem" v-html="mathHTML(cur.item.stem || (cur.item.blank ? '第 ' + cur.item.blank + ' 空' : ''))"></div>
           <div v-if="cur.item.figures && cur.item.figures.length" class="q-figures">
             <figure v-for="(f, i) in cur.item.figures" :key="i" class="q-figure">
               <span v-html="f.svg"></span>
@@ -467,7 +497,7 @@ function runSelftest() {
 
         <!-- 简答 / 材料小问 -->
         <template v-else>
-          <div class="q-stem" v-html="cur.item.stem || ''"></div>
+          <div class="q-stem" v-html="mathHTML(cur.item.stem || '')"></div>
           <div v-if="cur.item.figures && cur.item.figures.length" class="q-figures">
             <figure v-for="(f, i) in cur.item.figures" :key="i" class="q-figure">
               <span v-html="f.svg"></span>
