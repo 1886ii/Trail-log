@@ -1,8 +1,10 @@
 package org.example.trai.controller.user;
 
 import jakarta.annotation.Resource;
+import org.example.trai.annotation.ModuleAccess;
 import org.example.trai.common.Return;
 import org.example.trai.enmus.Codes;
+import org.example.trai.enmus.UserAccessTier;
 import org.example.trai.entity.DTO.EssaySubmitDTO;
 import org.example.trai.entity.VO.EssayDetailVO;
 import org.example.trai.entity.VO.EssayTaskVO;
@@ -15,6 +17,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
+@ModuleAccess(UserAccessTier.ALL_BUT_SUBJECT)
 /** 学生端作文模块（独立模块，不挂每日任务钩子） */
 @RestController
 @RequestMapping("/user/essay")

@@ -18,5 +18,8 @@ public interface UserMapper {
 
     int updateInfo(UserPO userPO);
 
+    /** 管理端学生选择器：当前管理员关联的学生（禁用不发） */
+    List<UserPO> queryByAdmin(@Param("adminId") Long adminId);
+
     List<UserInfo4PostBO> queryByIdList(@Param("ids") List<Long> ids);
 }

@@ -7,6 +7,7 @@ import org.example.trai.entity.DTO.UserAddDTO;
 import org.example.trai.entity.DTO.UserLoginDTO;
 import org.example.trai.entity.DTO.UserUpdateDTO;
 import org.example.trai.entity.PO.UserPO;
+import org.example.trai.entity.VO.AdminStudentVO;
 import org.example.trai.entity.VO.UserInfoVO;
 import org.example.trai.interceptor.AdminLoginInterceptor;
 import org.example.trai.interceptor.UserLoginInterceptor;
@@ -29,6 +30,8 @@ import javax.imageio.ImageIO;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.List;
 
 @Slf4j
 @Service
@@ -42,33 +45,39 @@ public class UserService {
     @Resource
     private UserMapper userMapper;
 
+
     public UserSessionBO login(UserLoginDTO userLoginDTO) {
         UserPO userPO = userMapper.queryByAccount(userLoginDTO.getAccount());
-        if(userPO == null) return null;
-        if(!StringUtils.hasLength(userPO.getPassword())) return null;
+        if (userPO == null) return null;
+        if (!StringUtils.hasLength(userPO.getPassword())) return null;
 
         UserSessionBO userSessionBO = new UserSessionBO();
         if (!PasswordUtil.matches(userLoginDTO.getPassword(), userPO.getPassword())) {
-            // 密码错误
             return null;
         }
 
-        // 修改激活状态
+        /* 新增：禁用账号拒绝登录（原代码缺这步，state=2 也能登） */
+        if (userPO.getState() != null && userPO.getState() == 2) return null;
+
+        /* 未激活自动激活 */
         if (userPO.getState().equals(0)) {
             int res = userMapper.updateState(userPO.getId());
             if (res != 1) {
                 log.info("修改用户状态失败");
             }
+            userPO.setState(1);   // ← 内存同步，避免 session 里存 0
         }
 
         userSessionBO.setId(userPO.getId());
         userSessionBO.setAccount(userLoginDTO.getAccount());
         userSessionBO.setNickname(userPO.getNickname());
         userSessionBO.setUserAccess(userPO.getUserAccess());
+        userSessionBO.setState(userPO.getState());   // ← 新增
         userSessionBO.setAvatar(userPO.getAvatar());
         userSessionBO.setGrade(userPO.getGrade());
         return userSessionBO;
     }
+
 
     public String addUser(UserAddDTO userAddDTO) {
         UserPO userPO = new UserPO();
@@ -166,5 +175,20 @@ public class UserService {
         userPO.setId(id);
 
         return userMapper.updateInfo(userPO) == 1;
+    }
+
+
+    public List<AdminStudentVO> listByAdmin(Long adminId) {
+        List<AdminStudentVO> out = new ArrayList<>();
+        for (UserPO po : userMapper.queryByAdmin(adminId)) {
+            AdminStudentVO vo = new AdminStudentVO();
+            vo.setId(po.getId());
+            vo.setNickname(po.getNickname());
+            vo.setAccount(po.getAccount());
+            vo.setGrade(po.getGrade());
+            vo.setState(po.getState());
+            out.add(vo);
+        }
+        return out;
     }
 }
