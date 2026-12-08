@@ -5,7 +5,8 @@
    · meta.page   → 写进 <body data-page>，让 style.css 里既有的
                     body[data-page="xxx"] 规则原样生效（这是零改样式迁移的关键）
    · meta.nav    → 顶栏高亮项（练习/单词/作答这些落地页归到「每日任务」）
-   · meta.public → 免登录（目前只有登录页）
+   · meta.public → 免登录（登录页 / 海报分享页）
+   · meta.guest  → 游客可浏览（仅首页记录流）
    ============================================================ */
 import { createRouter, createWebHashHistory } from 'vue-router';
 import { auth, ensureGuest } from '../lib/session.js';
@@ -30,6 +31,8 @@ import MeView from '../views/MeView.vue';
 import MeEditView from '../views/MeEditView.vue';
 import PosterView from '../views/PosterView.vue';
 import MistakeReviewView from '../views/MistakeReviewView.vue';
+import TaskReportView from '../views/TaskReportView.vue';
+import AnswerHistoryView from '../views/AnswerHistoryView.vue';
 import ComingSoon from '../views/ComingSoon.vue';
 
 const routes = [
@@ -39,10 +42,16 @@ const routes = [
     meta: { page: 'auth', layout: 'auth', public: true, title: '登录' } },
 
   { path: '/home', name: 'home', component: HomeView,
-    meta: { page: 'home', nav: 'home', title: '首页', wide: true } },
+    meta: { page: 'home', nav: 'home', title: '首页', wide: true,
+            guest: true } },   /* 游客可浏览（记录流），其余页面一律要求真实登录 */
 
   { path: '/daily', name: 'daily', component: DailyView,
     meta: { page: 'daily', nav: 'daily', title: '每日任务' } },
+  { path: '/task-report', name: 'taskReport', component: TaskReportView,
+    meta: { page: 'task-report', nav: 'daily', title: '今日完成报告' } },
+  /* 统一作答记录页：所有做过的题（跨天），题目/作答/答案/解析/得分 */
+  { path: '/answer-history', name: 'answerHistory', component: AnswerHistoryView,
+    meta: { page: 'answer-history', nav: 'daily', title: '作答记录' } },
   { path: '/practice', name: 'practice', component: PracticeView,
     meta: { page: 'practice', nav: 'daily', title: '每日题目' } },
   { path: '/answer', name: 'answer', component: AnswerView,
@@ -67,7 +76,10 @@ const routes = [
 
   { path: '/post', name: 'post', component: PostView,
     meta: { page: 'post', title: '发布记录', wide: true } },
+  /* alias：手输 / 旧链接常写成 #/myposts（跟路由名一致），不加就会命中通配
+     规则静默跳回首页 —— 表现就是「点进我的记录结果什么都没有」 */
   { path: '/my-posts', name: 'myposts', component: MyPostsView,
+    alias: '/myposts',
     meta: { page: 'myposts', title: '我的记录', wide: true } },
 
   { path: '/me', name: 'me', component: MeView,
@@ -98,13 +110,19 @@ const router = createRouter({
 router.beforeEach((to) => {
   const real = !!(auth.user && !auth.user.guest);
 
-  /* 内页拿不到会话时不硬弹登录，降级为访客（与旧原型一致） */
-  if (!to.meta.public && !auth.user) ensureGuest();
+  /* 未登录 / 访客：只放行 登录页(meta.public)、海报分享页(meta.public)、
+     首页记录流(meta.guest)。其余入口一律送去登录，登录成功后经 ?next 回原目标 */
+  if (!real && !to.meta.public && !to.meta.guest) {
+    return { name: 'login', query: { next: to.fullPath } };
+  }
+
+  /* 游客首次进首页时补一个访客会话（顶栏头像与提示条需要对象）；已登录则不动 */
+  if (!real && to.meta.guest && !auth.user) ensureGuest();
 
   /* 每次进来都按会话重算权限（管理端改档后刷新即生效） */
   syncPerm(applyPermQuery(auth.user));
 
-  /* 已真正登录的人再进登录页 → 按权限落到第一个可用页；访客允许进登录页 */
+  /* 已真正登录的人再进登录页 → 按权限落到第一个可用页 */
   if (to.name === 'login' && real) {
     return { name: firstAllowed().name };
   }

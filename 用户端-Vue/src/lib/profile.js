@@ -2,9 +2,12 @@
    个人资料
    ------------------------------------------------------------
    原型存 localStorage('xj-profile')，正式版走后端 profile 接口。
-   字段取舍唯一硬标准：有没有消费者（出题 / 提醒 / 界面 / 账号安全）；
-   真正进提示词的只有 6 个：年级、教材版本、当前单元、主攻科目、目标分、距大考天数。
-   —— 与管理端建档共用同一套字段（展示身份 / 学业档案 / 目标与节奏 / 管理）。
+   字段口径对齐后端 user 表（UserAddDTO / UserPO）：
+   nickname / account / gender(1=男2=女) / grade(1-24 编码) / avatar /
+   signature / realName / version(0-8) / subjectGoal([{name,target}]) /
+   dayCount / school / className / userAccess(0-3)。
+   本地额外保留纯客户端偏好：fontSize / readAloud / notify（不进 DB）。
+   —— 大考/作息/当前单元/进度/重点等 DB 没有的字段已从展示层移除
    ============================================================ */
 import { stGet, stSet } from './storage.js';
 import { getSession } from './session.js';
@@ -19,6 +22,8 @@ export const PROFILE_DEFAULT = {
   avatar: '', nickname: '小宇', realName: '', gender: '', signature: '',
   grade: '初三', term: '上学期', textbook: '人教版',
   subjects: null,
+  /* school/className 对齐 user 表；接口未接通时读不到就显示空 */
+  school: '', className: '',
   examDate: '', startTime: '20:00', dailyCount: '10', restDay: '周日',
   fontSize: '标准', readAloud: true, notify: true
 };

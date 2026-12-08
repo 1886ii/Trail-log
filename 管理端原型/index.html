@@ -4,8 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#F5F6F8">
+<link rel="icon" type="image/x-icon" href="favicon.ico">
 <title>登录 · 学迹管理端</title>
-<link rel="stylesheet" href="style.css?v=20261021c">
+<link rel="stylesheet" href="style.css?v=20261114c">
 </head>
 <body data-page="auth">
 
@@ -62,15 +63,15 @@
       <button class="btn btn-primary btn-block" id="go" style="height:44px">登录</button>
 
       <p class="hint" style="text-align:center;margin-top:14px">
-        演示账号 <code>admin</code> · 密码 <code>xueji2026</code>
+        管理账号由系统初始化 · 密码丢失需在后端重置
       </p>
     </div>
   </section>
 
 </div>
 
-<script src="demo.js?v=20261021c"></script>
-<script src="admin.js?v=20261021c"></script>
+<script src="demo.js?v=20261114c"></script>
+<script src="admin.js?v=20261114c"></script>
 <script>
 (function () {
   var acc  = document.getElementById('acc');
@@ -83,10 +84,10 @@
 
   eye.innerHTML = ADMIN.icon('eye');
 
-  /* 「记住这台设备」回填 */
+  /* 「记住这台设备」回填 —— 只记账号，绝不存密码 */
   try {
     var r = JSON.parse(localStorage.getItem(RKEY) || 'null');
-    if (r) { acc.value = r.account || ''; pw.value = r.password || ''; rmb.checked = true; }
+    if (r && r.account) { acc.value = r.account; rmb.checked = true; pw.focus(); }
   } catch (e) {}
 
   eye.addEventListener('click', function () {
@@ -113,32 +114,46 @@
     clearErr();
     if (!acc.value.trim()) return fail('请输入管理账号', acc);
     if (!pw.value) return fail('请输入密码', pw);
-    if (pw.value.length < 6) return fail('密码至少 6 位', pw);
 
     go.disabled = true;
     go.textContent = '登录中…';
-    setTimeout(function () {
-      if (pw.value === '000000') {
+
+    /* 真后端：POST /admin/login → {code,message,data,timestamp}，200 才算成功。
+       会话凭据在服务端 HttpOnly Cookie 里，本地只缓存「是谁」用于渲染 */
+    fetch('/admin/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',          /* 开发期经 dev 代理同源，上线同端口 */
+      body: JSON.stringify({ account: acc.value.trim(), password: pw.value })
+    }).then(function (r) {
+      return r.json().catch(function () { return null; });
+    }).then(function (body) {
+      if (!body || body.code !== 200) {
         go.disabled = false;
         go.textContent = '登录';
-        return fail('账号或密码不正确', pw);
+        return fail((body && body.message) || '登录失败，请稍后再试', pw);
       }
-      if (rmb.checked) {
-        try { localStorage.setItem(RKEY, JSON.stringify({ account: acc.value.trim(), password: pw.value })); } catch (e) {}
-      } else {
-        try { localStorage.removeItem(RKEY); } catch (e) {}
-      }
+
+      try {
+        if (rmb.checked) localStorage.setItem(RKEY, JSON.stringify({ account: acc.value.trim() }));
+        else localStorage.removeItem(RKEY);
+      } catch (e) {}
+
       go.style.background = 'var(--ok)';
       go.style.borderColor = 'var(--ok)';
       go.textContent = '登录成功，正在进入…';
       ADMIN.setSession({
-        account: acc.value.trim() || 'admin',
-        name: '妈妈',
+        account: (body.data && body.data.account) || acc.value.trim(),
+        name: '管理员',
         role: 'admin',
         loginAt: Date.now()
       });
       setTimeout(function () { location.replace('dashboard.html'); }, 420);
-    }, 700);
+    }).catch(function () {
+      go.disabled = false;
+      go.textContent = '登录';
+      fail('网络异常，请确认后端已启动', pw);
+    });
   }
 
   go.addEventListener('click', submit);

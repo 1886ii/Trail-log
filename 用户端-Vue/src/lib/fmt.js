@@ -15,10 +15,47 @@ export function esc(s) {
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-/* 题干里的 {{1}} 空位 → ＿＿，并剥掉所有标签 */
+/* 题干里的 {{1}} 空位 → ＿＿，并剥掉所有标签（上/下标标签还原 ^/_、公式定界符去掉，摘要保持可读） */
 export function plain(html) {
-  return String(html || '').replace(/<[^>]*>/g, '').replace(/\{\{\d+\}\}/g, '＿＿')
+  return mathRaw(String(html || ''))
+    .replace(/<sup>([^<]*)<\/sup>/g, '^$1').replace(/<sub>([^<]*)<\/sub>/g, '_$1')
+    .replace(/<[^>]*>/g, '').replace(/\{\{\d+\}\}/g, '＿＿')
     .replace(/\s+/g, ' ').trim();
+}
+
+/* ---------- 数学串（LaTeX-lite，与管理端 ADMIN.math 同款规则） ----------
+   题干允许 \(6n^3-2n^2\) / $…$ / 裸写 x^2、a_1；
+   mathRaw：去定界符 + \times 等转 ×/÷ —— 纯文本摘要用；
+   mathHTML：再把 (a)/(b) 转竖式分数、^…/_… 转 <sup>/<sub> —— 答题页 v-html 展示用。 */
+export function mathRaw(s) {
+  return String(s == null ? '' : s)
+    .replace(/\\\(([\s\S]+?)\\\)/g, '$1')
+    .replace(/\\\[([\s\S]+?)\\\]/g, '$1')
+    .replace(/\$\$([\s\S]+?)\$\$/g, '$1')
+    .replace(/\$([^$\n]+?)\$/g, '$1')
+    .replace(/\\times/g, '×').replace(/\\div/g, '÷').replace(/\\pm/g, '±')
+    .replace(/\\cdot/g, '·').replace(/\\approx/g, '≈')
+    .replace(/\\leq\b/g, '≤').replace(/\\geq\b/g, '≥').replace(/\\neq?\b/g, '≠')
+    .replace(/\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, '($1)/($2)')
+    .replace(/\\left|\\right|\\quad|\\qquad/g, ' ');
+}
+
+export function mathHTML(s) {
+  return mathRaw(s)
+    /* (a)/(b) → 竖式分数（\frac 存库后即此形态；上下标在包裹后继续由后两条规则处理） */
+    .replace(/\(([^()]+)\)\s*\/\s*\(([^()]+)\)/g,
+      '<span class="mfrac"><span class="mfrac-n">$1</span><span class="mfrac-d">$2</span></span>')
+    .replace(/\^\s*\{([^{}]*)\}/g, '<sup>$1</sup>')
+    .replace(/\^\s*(-?[0-9a-zA-Z]+(?:′|'?)*)/g, '<sup>$1</sup>')
+    .replace(/_\s*\{([^{}]*)\}/g, '<sub>$1</sub>')
+    .replace(/_\s*([0-9a-zA-Z]+)/g, '<sub>$1</sub>');
+}
+
+/* 纯文本摘要：上/下标标签还原 ^/_、去其余标签、去公式定界符 */
+export function mathPlain(s) {
+  return mathRaw(String(s || ''))
+    .replace(/<sup>([^<]*)<\/sup>/g, '^$1').replace(/<sub>([^<]*)<\/sub>/g, '_$1')
+    .replace(/<[^>]*>/g, '');
 }
 
 export function cut(s, n) {

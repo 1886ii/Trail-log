@@ -4,10 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#F5F6F8">
+<link rel="icon" type="image/x-icon" href="favicon.ico">
 <title>阅读书单 · 学迹管理端</title>
-<link rel="stylesheet" href="style.css?v=20261021c">
+<link rel="stylesheet" href="style.css?v=20261114c">
 </head>
-<body data-page="books" data-title="阅读书单" data-sub="上传新书 · 逐章录入标题 / 梗概 / 正文 · 每篇一问的采分点可配可不配">
+<body data-page="books" data-title="阅读书单" data-sub="上传新书 · 逐章录入标题 / 梗概 / 正文 · 读后题从题库导入（选择 / 填空 / 简答）">
 
 <div class="app">
   <aside class="sb" id="sb"></aside>
@@ -23,14 +24,17 @@
         <div class="sec-title">
           <span>书架</span><span class="count" id="cnt"></span>
           <span class="right">
-            <button class="btn btn-sm" id="import">批量导入（Markdown）</button>
             <button class="btn btn-primary btn-sm" id="add">上传新书</button>
           </span>
         </div>
+        <div class="pttagbar">
+          <div class="pttags" id="btags"></div>
+        </div>
         <div class="grid g-3" id="cards"></div>
+        <div id="more" style="text-align:center;margin-top:14px"></div>
         <p class="hint">
           目录不限定「章」—— 篇 / 回 / 节都可以；没有分篇结构的书可以只放一条「整本连读」。
-          <b>发布</b> = 该书进入学生端书架并可产生每日阅读任务；<b>配题</b> = 读完每篇弹一问（按采分点自动判分）；
+          书目 / 分类 / 章节 / 新增 / 修改 / 删除全部走服务端（POST <code>/admin/book/*</code>、<code>/admin/chapter/*</code>）；
           <b>正文</b> = 学生端阅读页真正读到的文字，逐章录入（可粘可传 <code>.txt / .md</code>），空行分段。
         </p>
       </section>
@@ -39,13 +43,46 @@
   </div>
 </div>
 
-<script src="demo.js?v=20261021c"></script>
-<script src="admin.js?v=20261021c"></script>
+<script src="demo.js?v=20261114c"></script>
+<script src="admin.js?v=20261114c"></script>
 <script>
 (function () {
   var E = ADMIN.esc, I = ADMIN.icon;
-  var GRADES = ['不限', '七年级上', '七年级下', '八年级上', '八年级下', '九年级上', '九年级下'];
+  /* 年级：后端 book.grade 是 Integer，1=一年级 … 9=九年级，10=高一 11=高二 12=高三，0/null=不限（用户端 gradeTxt 同口径） */
+  var GRADES = [
+    { v: 0, n: '不限' }, { v: 1, n: '一年级' }, { v: 2, n: '二年级' }, { v: 3, n: '三年级' },
+    { v: 4, n: '四年级' }, { v: 5, n: '五年级' }, { v: 6, n: '六年级' }, { v: 7, n: '七年级' },
+    { v: 8, n: '八年级' }, { v: 9, n: '九年级' }, { v: 10, n: '高一' }, { v: 11, n: '高二' }, { v: 12, n: '高三' }
+  ];
+  /* 旧演示数据 grade 是「七年级上 / 不限」这类文本，统一折算成数字 */
+  function gradeVal(g) {
+    if (typeof g === 'number') return g > 0 && g <= 9 ? g : 0;
+    var m = String(g == null ? '' : g).match(/[一二三四五六七八九]/);
+    return m ? ('一二三四五六七八九'.indexOf(m[0]) + 1) : 0;
+  }
+  function gradeLabel(g) { var v = gradeVal(g); return v ? GRADES[v].n : ''; }
   var COVERS = ['c1', 'c2', 'c3', 'c4', 'c5'];
+  var TYPE_NAME = { T1: '选择', T2: '填空', T3: '简答', T4: '材料' };
+
+  /* ---------- 读后题（题库引用）小工具 ---------- */
+  function qById(id) {
+    if (!id) return null;
+    return DB.get('qbank', []).filter(function (q) { return q.id === id; })[0] || null;
+  }
+  /* 题干转纯文本：剥 HTML 标签，填空占位 {{n}} → ____ */
+  function stemText(q) {
+    return String((q && q.stem) || '').replace(/<[^>]+>/g, '').replace(/\{\{\d+\}\}/g, '____');
+  }
+  /* 这一章的配题展示信息：qid 引用题库 / q 旧版手写 / 均无 = null */
+  function askOf(u) {
+    if (!u) return null;
+    if (u.qid) {
+      var q = qById(u.qid);
+      return { text: q ? stemText(q) : '（引用的题目已在题库删除）', chip: q ? (TYPE_NAME[q.type] || q.type) : '失效' };
+    }
+    if (u.q) return { text: u.q, chip: '' };
+    return null;
+  }
 
   /* ---------- 通用小工具 ---------- */
   /* 章节显示标题：老数据（第 N 章 · xx）原样；纯标题按位置自动编号 */
@@ -61,180 +98,329 @@
   /* 正文字数按「非空白字符」计（与用户端答题字数口径一致） */
   function txChars(t) { return String(t == null ? '' : t).replace(/\s/g, '').length; }
   function fmtNum(n) { return String(+n || 0).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
-  function blankUnit() { return { uid: DB.uid(), t: '', b: '', q: '', points: [], tx: 0 }; }
+  function blankUnit() { return { uid: DB.uid(), t: '', b: '', qid: '', tx: 0 }; }
   function unitCount(b) { return (b.units || []).length; }
-  function qCount(b) { return (b.units || []).filter(function (u) { return u.q; }).length; }
+  function hasAsk(u) { return !!(u && (u.qid || u.q)); }
+  function qCount(b) { return (b.units || []).filter(hasAsk).length; }
   function coverHTML(b, i, cls) {
     var s = ADMIN.imgs.src(b.cover);
     return '<div class="bk-cover ' + (cls || '') + ' ' + (s ? '' : COVERS[i % COVERS.length]) + '">' +
       (s ? '<img src="' + s + '" alt="">' : E((b.title || '?').slice(0, 1))) + '</div>';
   }
 
-  /* ---------- 书目列表 ---------- */
-  function render() {
-    var books = DB.get('books', []);
-    var students = DB.get('students', []);
-    var unitsAll = books.reduce(function (n, b) { return n + unitCount(b); }, 0);
-    var unitsPlan = books.reduce(function (n, b) { return n + (+b.total || 0); }, 0);
-    var qAll = books.reduce(function (n, b) { return n + qCount(b); }, 0);
+  /* ---------- 书目列表（服务端为准） ----------
+     POST /admin/book/list（JSON：{lastBookId,size,bookTagId}）→ BookListVO[]
+     游标：id 递增，lastBookId 传上一页最后一条 id；hasMore = 本页条数 === size
+     本地仍保留一份镜像（sid 关联）只存章节目录/配题 —— 章节接口未接前用它兜住「目录与配题」 */
+  var PAGE_SIZE = 20;
+  var state = { items: [], tags: [], tagId: null, lastId: null, hasMore: true, loading: false, err: '', loaded: false };
 
-    document.getElementById('cnt').textContent = '· ' + books.length + ' 本 · 已发布 ' +
-      books.filter(function (b) { return b.published; }).length + ' 本 · 已录 ' + unitsAll + ' 单元';
+  function localOf(sid) {
+    return DB.get('books', []).filter(function (x) { return x.sid === sid; })[0] || null;
+  }
+  function mirrorOf(sb) {
+    var books = DB.get('books', []);
+    var m = books.filter(function (x) { return x.sid === sb.id; })[0];
+    if (!m) {
+      m = { id: 'sb' + sb.id, sid: sb.id, units: [], qEnabled: false, autoNum: true,
+            students: [], progress: {}, title: sb.bookName, author: sb.author,
+            unitName: sb.unitName || '章', total: sb.chapterCount || 0, cover: sb.cover || '' };
+      books.push(m);
+      DB.set('books', books);
+    }
+    return m;
+  }
+  /* 服务端 VO → 卡片模型（字段取舍：id 内部用不展示；createTime 不展示） */
+  function normBook(b) {
+    if (!b || b.id == null || !b.bookName) return null;
+    return {
+      id: b.id,
+      name: String(b.bookName),
+      cover: b.cover || '',
+      author: b.author || '佚名',
+      tagName: b.tagName || '',
+      grade: b.grade,
+      unitName: b.unitName || '章',
+      chapters: +b.chapterCount || 0,
+      desc: b.description || '',
+      state: b.state
+    };
+  }
+
+  function loadBooks(reset) {
+    if (state.loading) return;
+    if (reset) { state.items = []; state.lastId = null; state.hasMore = true; state.err = ''; }
+    if (!state.hasMore) return;
+    state.loading = true;
+    render();
+    /* 后端是 POST + JSON（@RequestBody BookGetDTO）：{lastBookId, size, bookTagId} */
+    ADMIN.api('/admin/book/list', {
+      method: 'POST',
+      body: JSON.stringify({
+        lastBookId: state.lastId,
+        size: PAGE_SIZE,
+        bookTagId: state.tagId || null
+      })
+    }).then(function (data) {
+      var list = (data || []).map(normBook).filter(Boolean);
+      state.items = state.items.concat(list);
+      state.lastId = list.length ? list[list.length - 1].id : state.lastId;
+      state.hasMore = list.length === PAGE_SIZE;
+      state.loaded = true;
+    }).catch(function (e) {
+      state.err = (e && e.message) || '加载失败';
+    }).then(function () {
+      state.loading = false;
+      render();
+    });
+  }
+
+  /* 分类筛选条：全部 + 各分类（后端标签表） */
+  function drawTags() {
+    var box = document.getElementById('btags');
+    if (!box) return;
+    box.innerHTML = '<button class="pttag' + (state.tagId == null ? ' on' : '') + '" data-tag="">全部</button>' +
+      state.tags.map(function (t) {
+        return '<button class="pttag' + (String(t.id) === String(state.tagId) ? ' on' : '') +
+          '" data-tag="' + t.id + '">' + E(t.name) + '</button>';
+      }).join('');
+  }
+
+  function render() {
+    var books = state.items;
+    var unitsAll = books.reduce(function (n, b) { return n + (+b.chapters || 0); }, 0);
+    var planAll = unitsAll;
+    var avgAll = books.length ? Math.round(unitsAll / books.length) : 0;
+
+    document.getElementById('cnt').textContent = '· 已加载 ' + books.length + ' 本 · 章节 ' + unitsAll;
 
     document.getElementById('stats').innerHTML = [
       ['book', '', '书目总数', books.length + '<small>本</small>',
-        '已发布 ' + books.filter(function (b) { return b.published; }).length + ' 本'],
-      ['file', '', '已录目录', unitsAll + '<small>单元</small>',
-        '全书计划 ' + unitsPlan + ' 单元 · 录入率 ' + (unitsPlan ? Math.round(unitsAll / unitsPlan * 100) : 0) + '%'],
-      ['sparkle', 'ok', '已配「每篇一问」', qAll + '<small>章</small>',
-        unitsAll ? '覆盖率 ' + Math.round(qAll / unitsAll * 100) + '%（可只配重点章）' : '还没录目录'],
-      ['users', 'warn', '在读学生', books.reduce(function (n, b) { return n + (b.students || []).length; }, 0) + '<small>人</small>',
-        '共 ' + books.reduce(function (n, b) { return n + Object.keys(b.progress || {}).length; }, 0) + ' 条阅读进度']
+        '分类 ' + state.tags.length + ' 个 · 当前筛选：' + (state.tagId == null ? '全部' : '单分类')],
+      ['file', '', '章节总数', unitsAll + '<small>章</small>',
+        '来自 book.chapter_count 汇总（增删章自动维护）'],
+      ['file', 'ok', '平均每本', avgAll + '<small>章</small>',
+        books.length ? '最多 ' + Math.max.apply(null, books.map(function (b) { return +b.chapters || 0; })) + ' 章' : '还没有书目'],
+      ['sparkle', 'warn', '章节配题', '在读后题面板逐章查看',
+        '配题引用存在 chapter.chapter_problem_id，逐章管理']
     ].map(function (x) {
       return '<div class="stat"><div class="stat-top"><span class="ico ' + x[1] + '">' + I(x[0]) + '</span>' + x[2] + '</div>' +
         '<div class="stat-num">' + x[3] + '</div><div class="stat-sub">' + E(x[4]) + '</div></div>';
     }).join('');
 
-    document.getElementById('cards').innerHTML = books.map(function (b, bi) {
-      var readers = (b.students || []).map(function (sid) {
-        return students.filter(function (s) { return s.id === sid; })[0];
-      }).filter(Boolean);
-      var n = unitCount(b), qn = qCount(b);
+    var cardsHTML = books.map(function (b, bi) {
+      var n = +b.chapters || 0;                    /* 章节数 = 服务端 chapter_count（增删章时后端维护） */
       return '<div class="card bk-card" data-id="' + b.id + '">' +
-        coverHTML(b, bi) +
+        coverHTML({ cover: b.cover, title: b.name }, bi) +
         '<div class="bk-main">' +
-          '<h3 class="bk-title">' + E(b.title) +
-            ' <span class="chip ' + (b.published ? 'ok' : '') + '">' + (b.published ? '已发布' : '未发布') + '</span>' +
-            ' <span class="chip ' + (b.qEnabled ? 'brand' : 'line') + '">' + (b.qEnabled ? '配题' : '不配题') + '</span></h3>' +
-          '<div class="bk-meta">' + E(b.author || '佚名') +
-            (b.grade && b.grade !== '不限' ? ' · ' + E(b.grade) : '') +
-            ' · ' + E(b.tag || '') + '</div>' +
-          (b.intro ? '<div class="bk-intro">' + E(b.intro) + '</div>' : '') +
-          '<div class="bar-row" style="margin:10px 0 7px">' +
-            '<div class="bar"><i style="--w:' + (+b.total ? Math.round(n / b.total * 100) : 0) + '%"></i></div>' +
-            '<span class="bar-val" style="width:auto">' + n + '/' + b.total + ' ' + E(b.unitName) + '</span></div>' +
+          '<h3 class="bk-title">' + E(b.name) +
+            ' <span class="chip ' + (n ? 'ok' : '') + '">' + (n ? n + ' ' + E(b.unitName) : '还没录章节') + '</span></h3>' +
+          '<div class="bk-meta">' + E(b.author) +
+            (gradeLabel(b.grade) ? ' · ' + E(gradeLabel(b.grade)) : '') +
+            (b.tagName ? ' · ' + E(b.tagName) : '') + '</div>' +
+          (b.desc ? '<div class="bk-intro">' + E(b.desc) + '</div>' : '') +
           '<div class="bk-tags">' +
-            '<span class="chip ' + (qn ? 'brand' : 'line') + '">' + I('sparkle') + '配题 ' + qn + '/' + (n || 0) + '</span>' +
-            (readers.length ? readers.map(function (s) {
-              return '<span class="pill">' + E(s.name) + ' 读到 <b>' + ((b.progress || {})[s.id] || 0) + '</b> ' + E(b.unitName) + '</span>';
-            }).join('') : '<span class="chip line">还没有学生在读</span>') +
+            '<span class="chip line">章节 ' + n + '</span>' +
+            (n ? '' : '<span class="chip line">目录待录入</span>') +
           '</div>' +
           '<div class="btn-row" style="margin-top:11px">' +
             '<button class="btn btn-sm btn-primary" data-act="units">' + I('file') + '目录与配题</button>' +
             '<button class="btn btn-sm" data-act="edit">' + I('pen') + '书籍信息</button>' +
-            '<button class="btn btn-sm btn-ghost" data-act="pub">' + (b.published ? '下架' : '发布') + '</button>' +
-            '<button class="btn btn-sm btn-ghost" data-act="del">' + I('trash') + '</button>' +
+            '<button class="btn btn-sm btn-ghost" data-act="del">' + I('trash') + '删除</button>' +
           '</div>' +
         '</div>' +
       '</div>';
-    }).join('') || '<div class="card"><div class="empty"><div class="ico">' + I('book') + '</div>' +
-      '<div class="empty-title">书架还是空的</div><div class="empty-sub">点右上「上传新书」开始建书单</div></div></div>';
+    }).join('');
+
+    if (!books.length && state.loading) {
+      cardsHTML = '<div class="card"><div class="empty"><div class="ico">' + I('book') + '</div>' +
+        '<div class="empty-title">加载中…</div><div class="empty-sub">正在从服务端读取书目</div></div></div>';
+    } else if (!books.length && state.err) {
+      cardsHTML = '<div class="card"><div class="empty"><div class="ico">' + I('book') + '</div>' +
+        '<div class="empty-title">书目加载失败</div><div class="empty-sub">' + E(state.err) +
+        '（检查后端是否启动 / 管理员是否登录）</div></div></div>';
+    } else if (!books.length) {
+      cardsHTML = '<div class="card"><div class="empty"><div class="ico">' + I('book') + '</div>' +
+        '<div class="empty-title">' + (state.tagId == null ? '书架还是空的' : '这个分类下还没有书') + '</div>' +
+        '<div class="empty-sub">点右上「上传新书」开始建书单</div></div></div>';
+    }
+    document.getElementById('cards').innerHTML = cardsHTML;
+
+    var more = document.getElementById('more');
+    if (more) {
+      if (state.loading && books.length) more.innerHTML = '<span class="hint">加载中…</span>';
+      else if (state.hasMore && books.length) more.innerHTML = '<button class="btn btn-sm" id="more-btn">加载更多</button>';
+      else if (books.length) more.innerHTML = '<span class="hint">已加载全部 ' + books.length + ' 本</span>';
+      else more.innerHTML = '';
+    }
+    drawTags();
   }
 
-  /* ---------- 抽屉 1：上传新书 / 编辑书籍信息 ---------- */
-  function openForm(book) {
-    var isNew = !book;
-    var b = book || { title: '', author: '', grade: '不限', tag: '语文 · 必读书目', unitName: '章',
-                      total: 10, intro: '', cover: '', qEnabled: true, autoNum: true };
-    var imported = [];                                   /* 新建时从文件解析出来的目录 */
+  /* ---------- 抽屉 1：上传新书 / 编辑书籍信息 ----------
+     新增：POST /admin/book/add（BookAddDTO，@RequestBody JSON）：
+       bookName* / cover / author / bookTagId* / grade / unitName* / chapterCount / description*
+     编辑：POST /admin/book/update（BookUpdateDTO）：
+       id + 任一改动字段（chapterCount 不在 DTO，由章节增删自动维护，表单里禁改）
+     封面：选图即 POST /admin/book/cover（FormData），图区直接存返回的 /media/... URL，提交时随书进 cover 字段 */
+  function openForm(sb) {
+    var EDIT = !!sb;
+    var b = EDIT
+      ? { title: sb.name, author: sb.author, grade: sb.grade, unitName: sb.unitName,
+          intro: sb.desc, cover: sb.cover || '', tag: sb.tagName, chapters: sb.chapters }
+      : { title: '', author: '', grade: 0, unitName: '章', total: 10, intro: '', cover: '' };
 
     var body = '<div class="form-grid">' +
-      '<div class="field">' + ADMIN.imgs.html({ label: '封面', max: 1, hint: '3:4 竖版最佳，点添加或粘图；不传则用书名首字' }) + '</div>' +
+      '<div class="field">' + ADMIN.imgs.html({ label: '封面', max: 1, upload: '/admin/book/cover', hint: '3:4 竖版最佳；选图或粘图后立即上传，无需等提交' }) + '</div>' +
       '<div class="form-grid two">' +
         '<div class="field"><label>书名<span class="req">*</span></label><input class="inp" id="f-title" value="' + E(b.title) + '" placeholder="如：朝花夕拾"></div>' +
         '<div class="field"><label>作者</label><input class="inp" id="f-author" value="' + E(b.author) + '" placeholder="如：鲁迅"></div>' +
       '</div>' +
       '<div class="form-grid two">' +
+        '<div class="field"><label>书单分类<span class="req">*</span></label><select class="sel" id="f-tag"><option value="">加载分类中…</option></select></div>' +
         '<div class="field"><label>适用年级</label><select class="sel" id="f-grade">' +
-          GRADES.map(function (g) { return '<option' + (g === b.grade ? ' selected' : '') + '>' + g + '</option>'; }).join('') +
+          GRADES.map(function (g) {
+            return '<option value="' + g.v + '"' + (g.v === gradeVal(b.grade) ? ' selected' : '') + '>' + g.n + '</option>';
+          }).join('') +
         '</select></div>' +
-        '<div class="field"><label>书单标签</label><input class="inp" id="f-tag" value="' + E(b.tag || '') + '" placeholder="如：语文 · 必读书目"></div>' +
       '</div>' +
       '<div class="form-grid two">' +
-        '<div class="field"><label>单元名（章 / 回 / 篇 / 节）</label><input class="inp" id="f-unit" value="' + E(b.unitName) + '"></div>' +
-        '<div class="field"><label>总单元数</label><input class="inp" id="f-total" type="number" value="' + (+b.total || 10) + '"></div>' +
+        '<div class="field"><label>单元名（章 / 回 / 篇 / 节）<span class="req">*</span></label><input class="inp" id="f-unit" value="' + E(b.unitName) + '" placeholder="如：章"></div>' +
+        (EDIT
+          ? '<div class="field"><label>章节总数</label><input class="inp" id="f-total" type="number" min="0" value="' + (+b.chapters || 0) + '" disabled>' +
+            '<span class="muted" style="font-size:12px">章节数由「目录与配题」增删自动维护，这里不可改</span></div>'
+          : '<div class="field"><label>章节总数</label><input class="inp" id="f-total" type="number" min="0" value="' + (+b.total || 10) + '"></div>') +
       '</div>' +
-      '<div class="field"><label>一句话简介</label><input class="inp" id="f-intro" value="' + E(b.intro || '') + '" placeholder="如：老舍长篇代表作：一个北平车夫的三起三落。"></div>' +
-      '<label class="switch"><input type="checkbox" id="f-q" ' + (b.qEnabled ? 'checked' : '') + '>' +
-        '<span class="track"></span><span class="sw-txt">每篇一问（读完弹一道主观题，按采分点判分）</span></label>' +
-      '<label class="switch"><input type="checkbox" id="f-auto" ' + (b.autoNum !== false ? 'checked' : '') + '>' +
-        '<span class="track"></span><span class="sw-txt">章节标题自动编号（「第 3 章 · 标题」，调序后自动重排）</span></label>' +
-      (isNew
-        ? '<div class="flabel" style="margin-top:2px">从目录文件导入 <span class="muted">（可选，.txt / .md；每行一章）</span></div>' +
-          '<div class="input-row">' +
-            '<input class="inp" id="f-file" type="file" accept=".txt,.md,.text" style="height:auto;padding:8px 12px">' +
-          '</div>' +
-          '<p class="hint" id="f-file-tip">每行一章，支持 <code>1 第一辆车 | 攒满三年终于买上了车</code> 这种写法，也可以只写标题；' +
-            '导进来之后还能逐条改。</p>'
-        : '') +
+      '<div class="field"><label>简介<span class="req">*</span></label>' +
+        '<textarea class="inp" id="f-intro" rows="3" placeholder="如：老舍长篇代表作：一个北平车夫的三起三落。">' + E(b.intro || '') + '</textarea></div>' +
       '</div>';
 
+    /* 封面引用 = 选图时已传 /admin/book/cover 拿到的 /media/... URL（无图则为 ''），
+       提交时直接随书进 cover 字段，不再走 base64 → FormData 中转 */
+
     ADMIN.drawer({
-      title: isNew ? '上传新书' : '《' + b.title + '》· 书籍信息',
+      title: EDIT ? '编辑书籍信息 · 《' + b.title + '》' : '上传新书',
       body: body,
       foot: '<button class="btn" data-x="no">取消</button>' +
-            '<button class="btn btn-primary" data-x="ok">' + (isNew ? '创建并录入目录' : '保存') + '</button>',
+            '<button class="btn btn-primary" data-x="ok">' + (EDIT ? '保存修改' : '创建') + '</button>',
       onMount: function (d) {
         var box = d.querySelector('.imgbox');
-        if (b.cover) ADMIN.imgs.set(box, [b.cover]);
+        if (EDIT && b.cover) ADMIN.imgs.set(box, [b.cover]);   /* 编辑模式：回填现有封面 URL */
 
-        var fileEl = d.querySelector('#f-file');
-        if (fileEl) fileEl.addEventListener('change', function () {
-          var f = (fileEl.files || [])[0];
-          if (!f) return;
-          var fr = new FileReader();
-          fr.onload = function () {
-            imported = parseToc(String(fr.result));
-            d.querySelector('#f-file-tip').innerHTML = imported.length
-              ? '已从《' + E(f.name) + '》解析出 <b>' + imported.length + '</b> 章，' +
-                '第一章：' + E(imported[0].t || '（无标题）') + '；创建后可在「目录与配题」里逐条改。'
-              : '这个文件里没解析出章节，检查是否每行一章。';
-            if (imported.length && !d.querySelector('#f-total').value) d.querySelector('#f-total').value = imported.length;
-          };
-          fr.readAsText(f, 'UTF-8');
+        /* 书单分类：value = bookTagId（后端必填）；空表给「新增分类」内联表单（POST /admin/book_tag/add） */
+        var tagSel = d.querySelector('#f-tag');
+        var tagAdd = document.createElement('div');
+        tagAdd.className = 'input-row';
+        tagAdd.style.marginTop = '6px';
+        tagAdd.hidden = true;
+        tagAdd.innerHTML = '<input class="inp" id="f-tag-new" placeholder="新分类名，如：语文 · 必读书目" style="flex:1">' +
+          '<button class="btn btn-sm" id="f-tag-addbtn">添加分类</button>';
+        tagSel.parentNode.appendChild(tagAdd);
+        function fillTagSel(list) {
+          var curId = b.tagId != null ? String(b.tagId) : '';
+          if (!curId && b.tag) {
+            var hit = list.filter(function (t) { return t.name === b.tag; })[0];
+            if (hit) curId = String(hit.id);
+          }
+          if (curId) b.tagId = +curId;   /* 编辑模式：BookListVO 不带 bookTagId，用 tagName 反查后存回，提交时做脏检查 */
+          tagSel.innerHTML = '<option value=""' + (curId ? '' : ' selected') + ' disabled>请选择分类</option>' +
+            list.map(function (t) {
+              return '<option value="' + t.id + '"' + (String(t.id) === curId ? ' selected' : '') + '>' + E(t.name) + '</option>';
+            }).join('');
+        }
+        ADMIN.bookTagList().then(function (list) {
+          if (!list.length) {
+            tagSel.innerHTML = '<option value="" selected>后端暂无分类 —— 在下方输入名称添加</option>';
+            tagAdd.hidden = false;
+            return;
+          }
+          fillTagSel(list);
+        });
+        tagAdd.addEventListener('click', function (e) {
+          var ab = e.target.closest('#f-tag-addbtn');
+          if (!ab) return;
+          var name = tagAdd.querySelector('#f-tag-new').value.trim();
+          if (!name) { ADMIN.toast('请输入分类名', 'warn'); return; }
+          ab.disabled = true;
+          ADMIN.api('/admin/book_tag/add', { method: 'POST', body: JSON.stringify({ tagName: name }) })
+            .then(function () { return ADMIN.bookTagList(true); })
+            .then(function (list) {
+              tagAdd.hidden = true;
+              tagAdd.querySelector('#f-tag-new').value = '';
+              fillTagSel(list);
+              state.tags = list; drawTags();       /* 页面顶部分类筛选条同步出新分类 */
+              var hit = list.filter(function (t) { return t.name === name; })[0];
+              if (hit) tagSel.value = String(hit.id);
+              ADMIN.toast('分类「' + name + '」已添加');
+            })
+            .catch(function (err) { ADMIN.toast(err.message || '添加失败，请稍后再试', 'warn'); })
+            .then(function () { ab.disabled = false; });
         });
 
         d.querySelector('[data-x="no"]').addEventListener('click', ADMIN.closeDrawer);
         d.querySelector('[data-x="ok"]').addEventListener('click', function () {
+          var btn = this;
+          /* ---- 按后端 BookAddDTO 的判空条件校验 ---- */
           var title = d.querySelector('#f-title').value.trim();
           if (!title) { ADMIN.toast('请填写书名', 'warn'); return; }
-          var books = DB.get('books', []);
-          var oldCover = b.cover || '';
-          var newCover = ADMIN.imgs.read(box)[0] || '';
-          if (oldCover && oldCover !== newCover) DB.imgDel(oldCover);
+          var tagId = tagSel.value;
+          if (!tagId) { ADMIN.toast('请选择书单分类', 'warn'); return; }
+          var unitName = d.querySelector('#f-unit').value.trim();
+          if (!unitName) { ADMIN.toast('请填写单元名（章 / 回 / 篇 / 节）', 'warn'); return; }
+          var intro = d.querySelector('#f-intro').value.trim();
+          if (!intro) { ADMIN.toast('请填写简介', 'warn'); return; }
 
-          var patch = {
-            title: title,
-            author: d.querySelector('#f-author').value.trim(),
-            grade: d.querySelector('#f-grade').value,
-            tag: d.querySelector('#f-tag').value.trim(),
-            unitName: d.querySelector('#f-unit').value.trim() || '章',
-            total: +d.querySelector('#f-total').value || 10,
-            intro: d.querySelector('#f-intro').value.trim(),
-            qEnabled: d.querySelector('#f-q').checked,
-            autoNum: d.querySelector('#f-auto').checked,
-            cover: newCover
-          };
+          var author = d.querySelector('#f-author').value.trim();
+          var grade = +d.querySelector('#f-grade').value || 0;
+          var cover = ADMIN.imgs.read(box)[0] || '';   /* 选图即已上传，这里是 /media/... URL */
 
-          var target;
-          if (isNew) {
-            target = { id: 'bk' + Date.now(), units: imported, students: [], progress: {},
-                       on: false, published: false, createdAt: Date.now() };
-            Object.keys(patch).forEach(function (k) { target[k] = patch[k]; });
-            books.push(target);
-          } else {
-            target = books.filter(function (x) { return x.id === b.id; })[0] || b;
-            Object.keys(patch).forEach(function (k) { target[k] = patch[k]; });
+          /* ---- 编辑：脏检查只发改动字段（BookUpdateDTO 全空拒收）---- */
+          if (EDIT) {
+            var patch = {};
+            if (title !== b.title) patch.bookName = title;
+            if (cover !== (b.cover || '')) patch.cover = cover;
+            if (author !== (b.author || '')) patch.author = author;
+            if (+tagId !== (b.tagId != null ? +b.tagId : NaN)) patch.bookTagId = +tagId;
+            if (grade !== gradeVal(b.grade)) patch.grade = grade;
+            if (unitName !== b.unitName) patch.unitName = unitName;
+            if (intro !== (b.intro || '')) patch.description = intro;
+            if (!Object.keys(patch).length) { ADMIN.toast('没有改动，不用保存'); return; }
+            patch.id = sb.id;
+            btn.disabled = true; btn.textContent = '保存中…';
+            ADMIN.api('/admin/book/update', { method: 'POST', body: JSON.stringify(patch) })
+              .then(function () {
+                ADMIN.closeDrawer();
+                ADMIN.toast('已保存《' + title + '》的修改');
+                loadBooks(true);
+              })
+              .catch(function (e) {
+                btn.disabled = false; btn.textContent = '保存修改';
+                ADMIN.toast(e.message || '保存失败，请稍后再试', 'warn');
+              });
+            return;
           }
-          DB.set('books', books);
-          ADMIN.closeDrawer();
-          render();
-          if (isNew) {
-            ADMIN.toast(imported.length ? '已创建，目录已导入 ' + imported.length + ' 章' : '已创建，接着录入目录');
-            openUnits(target);                       /* 创建后直接进章节编辑器 */
-          } else {
-            ADMIN.toast('已保存书籍信息');
-          }
+
+          var total = +d.querySelector('#f-total').value || 0;
+          btn.disabled = true; btn.textContent = '创建中…';
+          ADMIN.api('/admin/book/add', {
+            method: 'POST',
+            body: JSON.stringify({
+              bookName: title,
+              cover: cover,
+              author: author,
+              bookTagId: +tagId,
+              grade: grade,
+              unitName: unitName,
+              chapterCount: total,
+              description: intro
+            })
+          }).then(function () {
+            ADMIN.closeDrawer();
+            ADMIN.toast('已创建《' + title + '》');
+            loadBooks(true);                     /* 回后端列表取最新（新书在尾页，见下方提示） */
+          }).catch(function (e) {
+            btn.disabled = false; btn.textContent = '创建';
+            ADMIN.toast(e.message || '创建失败，请稍后再试', 'warn');
+          });
         });
       }
     });
@@ -254,15 +440,49 @@
   }
 
   /* ---------- 抽屉 2：目录与配题（章节编辑器） ---------- */
+  /* ---------- 目录与配题编辑器（服务端章节为准） ----------
+     GET  /admin/chapter/list?bookId= → 全量章节（含正文 content，无需单独 info）
+     POST /admin/chapter/add    {bookId,title,description,content,chapterProblemId}（三者必填，正文空时前端用梗概兜底）
+     POST /admin/chapter/update {id, 变更字段…}（值未变时后端返回 false = 无改动，不算失败）
+     POST /admin/chapter/delete {bookId, chapterId}
+     chapterProblemId = 题库 id 数字部分（Q-1071 → 1071），回显拼回 'Q-'+n
+     序号由后端分配（MAX+1 不复用）；无调序/复制接口 → copy/up/down 按钮仅本地遗留书渲染 */
   function openUnits(book) {
-    var units = JSON.parse(JSON.stringify(book.units || []));
-    /* 老数据 / 新建占位可能没有 uid —— 正文键靠它定位，这里统一补齐 */
-    units.forEach(function (u) {
-      if (!u.uid) u.uid = DB.uid();
-      if (u.tx === undefined) u.tx = 0;
-    });
-    var st = { q: '', f: 'all', open: null, paste: false, nuid: '' };
+    var SV = !!book.sid;
+    var loaded = false, srvErr = '';
+    var units = [];
+    if (!SV) {
+      units = JSON.parse(JSON.stringify(book.units || []));
+      /* 老数据 / 新建占位可能没有 uid —— 正文键靠它定位，这里统一补齐 */
+      units.forEach(function (u) {
+        if (!u.uid) u.uid = DB.uid();
+        if (u.tx === undefined) u.tx = 0;
+      });
+    }
+    var st = { q: '', f: 'all', open: null, paste: false, nuid: '',
+               qid: '', pick: false, pickT: '', pickKw: '' };
     var d = null;
+
+    /* 服务端章节行 → 编辑器单元（ChapterGetVO 带 content，字数直接算） */
+    function normCh(ch) {
+      return {
+        sid: ch.id, t: ch.title || '', b: ch.description || '',
+        qid: ch.chapterProblemId ? 'Q-' + ch.chapterProblemId : '',
+        content: ch.content || '', tx: (ch.content || '').length
+      };
+    }
+    function loadSrv() {
+      srvErr = '';
+      ADMIN.api('/admin/chapter/list?bookId=' + book.sid).then(function (list) {
+        units = (list || []).map(normCh);
+        loaded = true;
+        paint();
+      }).catch(function (e) {
+        srvErr = (e && e.message) || '章节加载失败';
+        loaded = true;
+        paint();
+      });
+    }
 
     function save() {
       var books = DB.get('books', []);
@@ -271,12 +491,13 @@
       book.units = units;
     }
     function match(x) {
-      if (st.f === 'q' && !x.u.q) return false;
-      if (st.f === 'nq' && x.u.q) return false;
+      var uq = askOf(x.u);
+      if (st.f === 'q' && !uq) return false;
+      if (st.f === 'nq' && uq) return false;
       if (st.f === 'blank' && x.u.t) return false;
       var kw = st.q.trim().toLowerCase();
       if (!kw) return true;
-      return ((x.u.t || '') + ' ' + (x.u.b || '') + ' ' + (x.u.q || '')).toLowerCase().indexOf(kw) >= 0;
+      return ((x.u.t || '') + ' ' + (x.u.b || '') + ' ' + (uq ? uq.text : '')).toLowerCase().indexOf(kw) >= 0;
     }
     function rows() {
       return units.map(function (u, i) { return { u: u, i: i }; });
@@ -299,19 +520,104 @@
       '</div>';
     }
 
+    /* ---------- 读后题区块（qid 引用题库；旧手写题只读展示） ---------- */
+    function pickBtnHTML() {
+      return '<button class="btn btn-sm btn-primary" data-cu="ask-pick" style="margin-top:10px">' +
+        I('sparkle') + '从题库导入</button>';
+    }
+    function askBlockInner(u) {
+      var inner;
+      if (st.qid) {
+        var q = qById(st.qid);
+        if (q) {
+          var txt = stemText(q);
+          inner = '<div class="cu-ask on">' +
+            '<span class="chip brand">' + (TYPE_NAME[q.type] || q.type) + ' · ' + E(q.id) + '</span>' +
+            '<span class="chip">' + E(q.subject || '') + '</span>' +
+            '<div class="cu-ask-q">' + E(txt.slice(0, 90)) + (txt.length > 90 ? '…' : '') + '</div>' +
+            '<div class="cu-ask-meta"><span class="muted">' + E(q.kp || '') + '</span>' +
+              '<span class="cu-ask-acts">' +
+                '<button class="btn btn-xs" data-cu="ask-pick">换一题</button>' +
+                '<button class="btn btn-xs btn-ghost" data-cu="ask-remove">移除</button>' +
+              '</span></div></div>';
+        } else {
+          inner = '<div class="cu-ask warnbox">引用的题目已在题库删除 —— 重新选一题</div>' + pickBtnHTML();
+        }
+      } else if (u && u.q) {
+        inner = '<div class="cu-ask legacy">' +
+            '<div class="cu-ask-tag">旧版手写题 · 仅保留展示</div>' +
+            '<div class="cu-ask-q">' + E(u.q) + '</div>' +
+            '<div class="muted" style="margin-top:6px">采分点 ' + (u.points || []).length + ' 条' +
+              (u.ans ? ' · 已录参考答案' : '') + '；学生端仍按原方式作答，导入新题后将替换这段内容</div>' +
+          '</div>' + pickBtnHTML();
+      } else {
+        inner = '<div class="cu-ask empty">本章未配读后题 —— 学生读完直接回目录</div>' + pickBtnHTML();
+      }
+      return inner;
+    }
+    function askHTML(u) {
+      return '<div class="field"><label>读后题 <span class="muted">（读完这篇弹出；从题库导入，支持选择 / 填空 / 简答）</span></label>' +
+        '<div id="cu-ask">' + askBlockInner(u) + '</div>' +
+        '<div class="pk cu-pick" id="cu-pick" hidden>' +
+          '<div class="pk-bar">' +
+            '<div class="seg" id="cu-pick-t">' +
+              [['', '全部'], ['T1', '选择'], ['T2', '填空'], ['T3', '简答']].map(function (x) {
+                return '<button type="button" data-val="' + x[0] + '"' + (st.pickT === x[0] ? ' class="on"' : '') + '>' + x[1] + '</button>';
+              }).join('') +
+            '</div>' +
+            '<input class="inp" id="cu-pick-kw" value="' + E(st.pickKw || '') + '" placeholder="搜题干 / 知识点">' +
+          '</div>' +
+          '<div class="pk-list" id="cu-pick-list"></div>' +
+        '</div>' +
+      '</div>';
+    }
+    /* 只重画题库选择列表（不动编辑面板里已输入的标题 / 正文） */
+    function paintPickList() {
+      var box = d.querySelector('#cu-pick');
+      if (!box) return;
+      var kw = (st.pickKw || '').toLowerCase();
+      var rows = DB.get('qbank', []).filter(function (q) {
+        if (q.status !== 'approved') return false;
+        if (q.type !== 'T1' && q.type !== 'T2' && q.type !== 'T3') return false;
+        if (st.pickT && q.type !== st.pickT) return false;
+        if (kw && (stemText(q) + ' ' + (q.kp || '')).toLowerCase().indexOf(kw) < 0) return false;
+        return true;
+      }).map(function (q) {
+        var txt = stemText(q);
+        return '<button type="button" class="pk-row cuq-row' + (st.qid === q.id ? ' on' : '') + '" data-qid="' + E(q.id) + '">' +
+          '<div class="pk-main">' +
+            '<div class="pk-stem">' + E(txt.slice(0, 62)) + (txt.length > 62 ? '…' : '') + '</div>' +
+            '<div class="pk-meta">' +
+              '<span class="chip line">' + q.type + ' ' + (TYPE_NAME[q.type] || '') + '</span>' +
+              '<span class="chip">' + E(q.difficulty || '中') + '</span>' +
+              '<span class="chip">' + E(q.kp || '') + '</span>' +
+            '</div>' +
+          '</div><span class="cuq-go">' + (st.qid === q.id ? '已选 ✓' : '选它') + '</span></button>';
+      });
+      box.querySelector('#cu-pick-list').innerHTML = rows.length ? rows.join('')
+        : '<div class="cu-empty">题库里没有匹配的题 —— 可先去「题库管理」录入，或用 AI 出题</div>';
+    }
+    /* 只重画读后题区块（选完题 / 移除后调用，不整面板刷新，避免丢已输入的标题 / 正文） */
+    function paintAsk() {
+      var box = d.querySelector('#cu-ask');
+      if (!box) return;
+      box.innerHTML = askBlockInner(st.open === 'new' ? null : units[st.open]);
+      paintPickList();
+    }
+
     function editHTML(i, u) {
       var isNew = i === 'new';
       u = u || blankUnit();
-      var uid = isNew ? (st.nuid || (st.nuid = DB.uid())) : u.uid;
-      var pts = (u.points || []).map(function (p) { return p.label; }).join('\n');
-      var tx = isNew ? '' : DB.txtGet(book.id, uid);
+      var uid = isNew ? (st.nuid || (st.nuid = DB.uid())) : (SV ? 'c' + u.sid : u.uid);
+      var tx = isNew ? '' : (SV ? (u.content || '') : DB.txtGet(book.id, u.uid));
       return '<div class="cu-edit" data-edit="' + (isNew ? 'new' : i) + '" data-uid="' + uid + '">' +
         '<div class="field"><label>标题<span class="req">*</span> <span class="muted">' +
           (book.autoNum === false ? '' : '（序号自动生成，这里只写标题）') + '</span></label>' +
           '<input class="inp" id="cu-t" value="' + E(isNew ? '' : (u.t || '')) + '" placeholder="如：第一辆车"></div>' +
         '<div class="field"><label>梗概（一句话，学生端目录里显示）</label>' +
           '<textarea class="ta" id="cu-b" placeholder="攒满三年，祥子终于买上了第一辆属于自己的车。">' + E(u.b || '') + '</textarea></div>' +
-        '<div class="field"><label>正文 <span class="muted">（学生端阅读页真正读到的文字；空行分段，留空则这一章只展示梗概）</span></label>' +
+        '<div class="field"><label>正文 <span class="muted">（学生端阅读页真正读到的文字；空行分段' +
+          (SV ? '；留空将以梗概兜底保存——后端正文必填）' : '，留空则这一章只展示梗概）') + '</span></label>' +
           '<textarea class="ta tx-ta" id="cu-tx" placeholder="把这一章的原文粘进来，段与段之间空一行。&#10;&#10;也可以点下面的按钮，直接载入 .txt / .md 文件。">' + E(tx) + '</textarea>' +
           '<div class="tx-bar">' +
             '<button class="btn btn-xs" data-cu="tx-file">' + I('file') + '载入 .txt / .md 文件</button>' +
@@ -320,15 +626,12 @@
             '<span class="muted">正文不占后台主库（按章单独存），长篇也不会拖慢列表</span>' +
           '</div>' +
         '</div>' +
-        '<div class="field"><label>每篇一问 · 问题（留空 = 这一章不配题）</label>' +
-          '<textarea class="ta" id="cu-q" placeholder="这一章里的「车」，对祥子来说意味着什么？">' + E(u.q || '') + '</textarea></div>' +
-        '<div class="field"><label>采分点（每行一个，判分按关键词命中）</label>' +
-          '<textarea class="ta" id="cu-p" placeholder="点出车是他的梦想与希望&#10;点出车代表独立与尊严">' + E(pts) + '</textarea></div>' +
+        askHTML(u) +
         '<div class="cu-edit-foot">' +
           '<button class="btn btn-sm btn-primary" data-cu="save">' + (isNew ? '添加' : '保存这一章') + '</button>' +
           '<button class="btn btn-sm" data-cu="cancel">取消</button>' +
           (isNew ? '' : '<button class="btn btn-sm btn-ghost" data-cu="del">' + I('trash') + '删除</button>') +
-          '<span class="muted">改动在点底部「保存目录」后生效</span>' +
+          '<span class="muted">' + (SV ? '保存即时生效（每章点「保存这一章」）' : '改动在点底部「保存目录」后生效') + '</span>' +
         '</div>' +
       '</div>';
     }
@@ -345,24 +648,32 @@
             (u.tx ? '<span class="cu-tx on">' + I('file') + '正文 ' + fmtNum(u.tx) + ' 字</span>'
                   : '<span class="cu-tx miss">' + I('file') + '未录正文</span>') +
           '</div>' +
-          (u.q ? '<div class="cu-q">' + I('sparkle') + ' ' + E(u.q) + '</div>' : '') +
+          (function () {
+            var aq = askOf(u);
+            return aq ? '<div class="cu-q">' + I('sparkle') + ' ' + E(aq.text.slice(0, 70)) + (aq.text.length > 70 ? '…' : '') +
+              (aq.chip ? ' <span class="chip line">' + aq.chip + '</span>' : '') + '</div>' : '';
+          })() +
         '</div>' +
         '<div class="cu-acts">' +
           '<button class="btn btn-xs btn-ghost" data-cu="edit" data-i="' + i + '">' + I('pen') + '</button>' +
-          '<button class="btn btn-xs btn-ghost" data-cu="copy" data-i="' + i + '" title="复制一章">' + I('copy') + '</button>' +
-          '<button class="btn btn-xs btn-ghost" data-cu="up" data-i="' + i + '" title="上移">↑</button>' +
-          '<button class="btn btn-xs btn-ghost" data-cu="down" data-i="' + i + '" title="下移">↓</button>' +
+          (SV ? '' :
+            '<button class="btn btn-xs btn-ghost" data-cu="copy" data-i="' + i + '" title="复制一章">' + I('copy') + '</button>' +
+            '<button class="btn btn-xs btn-ghost" data-cu="up" data-i="' + i + '" title="上移">↑</button>' +
+            '<button class="btn btn-xs btn-ghost" data-cu="down" data-i="' + i + '" title="下移">↓</button>') +
           '<button class="btn btn-xs btn-ghost" data-cu="del" data-i="' + i + '" title="删除">' + I('trash') + '</button>' +
         '</div>' +
       '</div>';
     }
 
     function listHTML() {
+      if (SV && !loaded) return '<div class="cu-empty">章节加载中…</div>';
+      if (SV && srvErr) return '<div class="cu-empty">章节加载失败：' + E(srvErr) +
+        '<br><button class="btn btn-sm" data-tool="reload" style="margin-top:8px">重试</button></div>';
       var vis = rows().filter(match);
       var out = '';
       if (st.open === 'new') out += editHTML('new');
       if (!units.length) {
-        out += '<div class="cu-empty">目录还是空的 —— 点「新增一章」逐条录，或「批量粘贴」「补齐占位」快速铺开</div>';
+        out += '<div class="cu-empty">目录还是空的 —— 点「新增一章」逐条录，或「批量粘贴」快速铺开</div>';
       } else if (!vis.length) {
         out += '<div class="cu-empty">没有匹配的章节</div>';
       } else {
@@ -393,7 +704,7 @@
       '<div class="cu-tool">' +
         '<button class="btn btn-sm btn-primary" data-tool="new">' + I('plus') + '新增一章</button>' +
         '<button class="btn btn-sm" data-tool="paste">批量粘贴</button>' +
-        '<button class="btn btn-sm" data-tool="fill">补齐到 ' + (+book.total || 0) + ' 章</button>' +
+        (SV ? '' : '<button class="btn btn-sm" data-tool="fill">补齐到 ' + (+book.total || 0) + ' 章</button>') +
         '<span class="count" id="cu-cnt" style="margin-left:auto"></span>' +
       '</div>' +
       '<div id="cu-paste" hidden>' +
@@ -402,7 +713,7 @@
             '<textarea class="ta" id="cu-paste-t" style="min-height:110px" placeholder="第一辆车 | 攒满三年终于买上了车&#10;车丢了 | 乱兵把祥子连人带车抓走"></textarea></div>' +
           '<div class="cu-edit-foot">' +
             '<button class="btn btn-sm btn-primary" data-tool="paste-add">追加到末尾</button>' +
-            '<button class="btn btn-sm" data-tool="paste-over">覆盖现有目录</button>' +
+            (SV ? '' : '<button class="btn btn-sm" data-tool="paste-over">覆盖现有目录</button>') +
             '<button class="btn btn-sm" data-tool="paste-close">收起</button>' +
             '<span class="muted">覆盖前请确认已保存</span>' +
           '</div>' +
@@ -413,40 +724,96 @@
     ADMIN.drawer({
       title: '目录与配题 · 《' + book.title + '》',
       body: body,
-      foot: '<span class="muted" style="margin-right:auto">逐章录入 · 可调序 · 可批量粘贴</span>' +
-            '<button class="btn" data-x="no">关闭</button>' +
-            '<button class="btn btn-primary" data-x="ok">保存目录</button>',
+      foot: (SV
+        ? '<span class="muted" style="margin-right:auto">章节改动即时保存到服务器 · 每章点「保存这一章」</span>' +
+          '<button class="btn" data-x="no">关闭</button>'
+        : '<span class="muted" style="margin-right:auto">逐章录入 · 可调序 · 可批量粘贴</span>' +
+          '<button class="btn" data-x="no">关闭</button>' +
+          '<button class="btn btn-primary" data-x="ok">保存目录</button>'),
       onMount: function (dd) {
         d = dd;
         ADMIN.seg('#cu-f', function (v) { st.f = v; paint(); });
         d.querySelector('#cu-search').addEventListener('input', function () { st.q = this.value; paint(); });
         d.querySelector('[data-x="no"]').addEventListener('click', ADMIN.closeDrawer);
-        d.querySelector('[data-x="ok"]').addEventListener('click', function () {
+        var okBtn = d.querySelector('[data-x="ok"]');
+        if (okBtn) okBtn.addEventListener('click', function () {
           save();
           var gc = DB.txtGC();                 /* 顺手回收已从目录里移除的章节正文（覆盖目录后尤其需要） */
           ADMIN.closeDrawer();
           ADMIN.toast('目录已保存：' + units.length + ' 章' + (gc ? ' · 清掉 ' + gc + ' 段废弃正文' : ''));
           render();
         });
+        if (SV) loadSrv();                     /* 服务端章节：打开即拉全量（含正文） */
 
         function readEdit() {
           var t = d.querySelector('#cu-t').value.trim();
           if (!t) { ADMIN.toast('标题不能为空', 'warn'); return null; }
-          var pts = d.querySelector('#cu-p').value.split('\n').map(function (x) { return x.trim(); }).filter(Boolean);
           return {
             t: stripNum(t),
             b: d.querySelector('#cu-b').value.trim(),
-            q: d.querySelector('#cu-q').value.trim(),
-            points: pts.map(function (label) { return { label: label, k: label.split(/[，,、\s]+/).filter(Boolean) }; }),
+            qid: st.qid || '',
             _tx: d.querySelector('#cu-tx') ? d.querySelector('#cu-tx').value : ''
           };
         }
         /* tag：'new' 或行号；uid：编辑面板的 data-uid —— 正文键按 bookId-uid 定位 */
         function commitEdit(tag, uid) {
           var isNew = tag === 'new';
+          var old = isNew ? null : units[+tag];
           var u = readEdit();
           if (!u) return;
           var text = u._tx; delete u._tx;
+          if (u.qid) {
+            /* 引用题库题：手写字段不再保留 */
+            delete u.q; delete u.points; delete u.ans;
+          } else if (old && old.q) {
+            /* 未导入新题：旧手写题原样保留（学生端继续按原方式作答） */
+            u.q = old.q; u.points = old.points || []; u.ans = old.ans || '';
+          }
+
+          if (SV) {
+            var qnum = u.qid ? (+String(u.qid).replace(/\D/g, '') || null) : null;
+            /* 后端 add 三字段必填：正文留空 → 梗概兜底，梗概也空 → 标题兜底 */
+            var desc = u.b || u.t;
+            var content = text || u.b || u.t;
+            var saveBtn = d.querySelector('.cu-edit[data-edit="' + tag + '"] [data-cu="save"]');
+            if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '保存中…'; }
+            function finish() {
+              if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = isNew ? '添加' : '保存这一章'; }
+            }
+            if (isNew) {
+              ADMIN.api('/admin/chapter/add', {
+                method: 'POST',
+                body: JSON.stringify({ bookId: book.sid, title: u.t, description: desc,
+                                       content: content, chapterProblemId: qnum })
+              }).then(function () {
+                st.open = null; st.nuid = ''; st.qid = '';
+                loadSrv();
+                ADMIN.toast('已添加一章' + (text ? ' · 正文 ' + fmtNum(txChars(text)) + ' 字' : '（正文以梗概兜底）'));
+              }).catch(function (e) { finish(); ADMIN.toast(e.message || '添加失败，请稍后再试', 'warn'); });
+              return;
+            }
+            /* 更新：脏检查后只发改动字段（全 null 后端拒；值没变后端返回 false = 无改动） */
+            var patch = {};
+            if (u.t !== old.t) patch.title = u.t;
+            if (u.b !== old.b) patch.description = u.b;
+            if (text !== old.content) patch.content = text;
+            if ((qnum || null) !== (old.qid ? (+String(old.qid).replace(/\D/g, '') || null) : null)) patch.chapterProblemId = qnum;
+            if (!Object.keys(patch).length) {
+              finish(); st.open = null; st.qid = ''; paint();
+              ADMIN.toast('没有改动，不用保存');
+              return;
+            }
+            patch.id = old.sid;
+            ADMIN.api('/admin/chapter/update', { method: 'POST', body: JSON.stringify(patch) })
+              .then(function (ok) {
+                st.open = null; st.qid = '';
+                loadSrv();
+                ADMIN.toast(ok === false ? '内容与服务器一致（无改动）' : '已保存这一章');
+              })
+              .catch(function (e) { finish(); ADMIN.toast(e.message || '保存失败，请稍后再试', 'warn'); });
+            return;
+          }
+
           var n = DB.txtSet(book.id, uid, text);          /* 空正文 = 删键返回 0；配额满返回 -1 */
           if (n < 0) { ADMIN.toast('本地存储已满，这一章正文没存下 —— 先删几张配图或清理数据', 'warn'); n = 0; }
           u.uid = uid;
@@ -454,17 +821,22 @@
           if (isNew) { units.push(u); st.nuid = ''; }
           else units[+tag] = u;
           st.open = null;
+          st.qid = '';
           paint();
           ADMIN.toast(isNew
             ? '已添加第 ' + units.length + ' 章' + (n ? ' · 正文 ' + fmtNum(n) + ' 字' : ' · 未录正文')
             : '已更新这一章' + (n ? ' · 正文 ' + fmtNum(n) + ' 字' : ''));
         }
 
-        /* 正文字数实时统计 */
+        /* 正文字数实时统计 + 题库选择器搜索 */
         d.addEventListener('input', function (e) {
           if (e.target && e.target.id === 'cu-tx') {
             var cEl = d.querySelector('#cu-txc');
             if (cEl) cEl.textContent = fmtNum(txChars(e.target.value)) + ' 字';
+          }
+          if (e.target && e.target.id === 'cu-pick-kw') {
+            st.pickKw = e.target.value.trim();
+            paintPickList();
           }
         });
 
@@ -498,7 +870,8 @@
           var tool = e.target.closest('[data-tool]');
           if (tool) {
             var k = tool.getAttribute('data-tool');
-            if (k === 'new') { st.open = 'new'; st.nuid = ''; st.f = 'all'; paint();
+            if (k === 'reload') { loadSrv(); return; }
+            if (k === 'new') { st.open = 'new'; st.nuid = ''; st.f = 'all'; st.qid = ''; st.pick = false; st.pickT = ''; st.pickKw = ''; paint();
               if (d.querySelector('#cu-t')) d.querySelector('#cu-t').focus(); return; }
             if (k === 'paste') { st.paste = !st.paste; paint(); return; }
             if (k === 'paste-close') { st.paste = false; paint(); return; }
@@ -522,6 +895,30 @@
             if (k === 'paste-add' || k === 'paste-over') {
               var lines = parseToc(d.querySelector('#cu-paste-t').value);
               if (!lines.length) { ADMIN.toast('没解析出章节', 'warn'); return; }
+              if (SV) {
+                /* 服务端模式：逐章 POST add（正文用梗概兜底），完成重拉；无整卷覆盖能力 */
+                if (k === 'paste-over') { ADMIN.toast('服务端目录不支持整卷覆盖 —— 现有章节请逐章删除', 'warn'); return; }
+                tool.disabled = true;
+                var seq = lines.slice(), okN = 0, failN = 0;
+                (function nextLine() {
+                  var l = seq.shift();
+                  if (!l) {
+                    tool.disabled = false;
+                    st.paste = false;
+                    loadSrv();
+                    ADMIN.toast('已追加 ' + okN + ' 章' + (failN ? ' · ' + failN + ' 章失败' : ''));
+                    return;
+                  }
+                  ADMIN.api('/admin/chapter/add', {
+                    method: 'POST',
+                    body: JSON.stringify({ bookId: book.sid, title: l.t || '待录入',
+                                           description: l.b || l.t || '待录入',
+                                           content: l.b || l.t || '待录入' })
+                  }).then(function () { okN++; nextLine(); })
+                    .catch(function () { failN++; nextLine(); });
+                })();
+                return;
+              }
               if (k === 'paste-over') units = [];
               lines.forEach(function (u) {
                 if (!u.uid) u.uid = DB.uid();
@@ -532,6 +929,27 @@
               ADMIN.toast((k === 'paste-over' ? '已覆盖为 ' : '已追加 ') + lines.length + ' 章');
               return;
             }
+          }
+          /* 题型筛选 seg（无 data-cu 属性，须在 data-cu 检查之前拦截） */
+          var segBtn = e.target.closest('#cu-pick-t button');
+          if (segBtn) {
+            st.pickT = segBtn.getAttribute('data-val') || '';
+            d.querySelectorAll('#cu-pick-t button').forEach(function (b) {
+              b.classList.toggle('on', (b.getAttribute('data-val') || '') === st.pickT);
+            });
+            paintPickList();
+            return;
+          }
+          /* 从题库选中一题 */
+          var qrow = e.target.closest('.cuq-row');
+          if (qrow) {
+            st.qid = qrow.getAttribute('data-qid');
+            st.pick = false;
+            var pk2 = d.querySelector('#cu-pick');
+            if (pk2) pk2.hidden = true;
+            paintAsk();
+            ADMIN.toast('已选题库题目 —— 点「保存这一章」后生效');
+            return;
           }
           /* 行内操作 */
           var act = e.target.closest('[data-cu]');
@@ -544,8 +962,25 @@
             if (fi) fi.click();
             return;
           }
-          if (a === 'edit') { st.open = idx; paint(); return; }
-          if (a === 'cancel') { st.open = null; st.nuid = ''; paint(); return; }
+          if (a === 'edit') {
+            st.open = idx;
+            st.qid = units[idx].qid || '';      /* 草稿 qid：选/换题先记在这里，保存才落库 */
+            st.pick = false; st.pickT = ''; st.pickKw = '';
+            paint();
+            return;
+          }
+          if (a === 'cancel') { st.open = null; st.nuid = ''; st.qid = ''; paint(); return; }
+          /* 读后题：展开 / 收起题库选择器 */
+          if (a === 'ask-pick') {
+            st.pick = !st.pick;
+            var pk = d.querySelector('#cu-pick');
+            if (pk) {
+              pk.hidden = !st.pick;
+              if (st.pick) { paintPickList(); var ki = d.querySelector('#cu-pick-kw'); if (ki) ki.focus(); }
+            }
+            return;
+          }
+          if (a === 'ask-remove') { st.qid = ''; paintAsk(); return; }
           if (a === 'save') {
             var ed = act.closest('.cu-edit');
             commitEdit(ed.getAttribute('data-edit'), ed.getAttribute('data-uid'));
@@ -556,6 +991,21 @@
               var dtag = act.closest('.cu-edit').getAttribute('data-edit');
               if (dtag !== 'new') {
                 var di = +dtag;
+                if (SV) {
+                  var du = units[di];
+                  ADMIN.confirm({
+                    title: '删除这一章？', ok: '删除', danger: true,
+                    text: '「' + unitTitle(book, du, di) + '」会从服务器移除（学生端已读进度保留）。',
+                    onOk: function () {
+                      ADMIN.api('/admin/chapter/delete', {
+                        method: 'POST',
+                        body: JSON.stringify({ bookId: book.sid, chapterId: du.sid })
+                      }).then(function () { st.open = null; st.qid = ''; loadSrv(); ADMIN.toast('已删除'); })
+                        .catch(function (e) { ADMIN.toast(e.message || '删除失败，请稍后再试', 'warn'); });
+                    }
+                  });
+                  return;
+                }
                 DB.txtDel(book.id, units[di].uid);
                 units.splice(di, 1);
               }
@@ -568,6 +1018,14 @@
               title: '删除这一章？', ok: '删除', danger: true,
               text: '「' + unitTitle(book, u, idx) + '」会从目录里移除（含已录正文；学生端已读进度保留）。',
               onOk: function () {
+                if (SV) {
+                  ADMIN.api('/admin/chapter/delete', {
+                    method: 'POST',
+                    body: JSON.stringify({ bookId: book.sid, chapterId: u.sid })
+                  }).then(function () { loadSrv(); ADMIN.toast('已删除'); })
+                    .catch(function (e) { ADMIN.toast(e.message || '删除失败，请稍后再试', 'warn'); });
+                  return;
+                }
                 DB.txtDel(book.id, u.uid);
                 units.splice(idx, 1); paint(); ADMIN.toast('已删除，点「保存目录」生效');
               }
@@ -597,71 +1055,77 @@
   }
 
   /* ---------- 上传新书 ---------- */
-  document.getElementById('add').addEventListener('click', function () { openForm(null); });
+  document.getElementById('add').addEventListener('click', function () { openForm(); });
 
-  /* ---------- 批量导入书目（Markdown，多本） ---------- */
-  document.getElementById('import').addEventListener('click', function () {
-    ADMIN.drawer({
-      title: '批量导入书目',
-      body: '<p class="hint" style="margin-bottom:10px">Markdown 格式，一本书一段：</p>' +
-        '<textarea class="ta mono" style="min-height:180px;white-space:pre" id="i-md">## 朝花夕拾 · 鲁迅 · 篇 · 10\n1 小引 | 交代写作缘起\n2 狗·猫·鼠 | 仇猫的缘由\n3 阿长与山海经 | 长妈妈与三哼经</textarea>' +
-        '<p class="hint" style="margin-top:10px">首行：## 书名 · 作者 · 单元名 · 总数；其后每行：序号 标题 | 梗概</p>',
-      foot: '<button class="btn" data-x="no">取消</button><button class="btn btn-primary" data-x="ok">解析并导入</button>',
-      onMount: function (d) {
-        d.querySelector('[data-x="no"]').addEventListener('click', ADMIN.closeDrawer);
-        d.querySelector('[data-x="ok"]').addEventListener('click', function () {
-          var md = d.querySelector('#i-md').value.split('\n');
-          var head = (md[0] || '').replace(/^#+\s*/, '').split(/[·•]\s*/).map(function (x) { return x.trim(); });
-          if (!head[0]) { ADMIN.toast('首行格式不对', 'warn'); return; }
-          var books = DB.get('books', []);
-          var units = parseToc(md.slice(1).join('\n'));
-          books.push({
-            id: 'bk' + Date.now(), title: head[0], author: head[1] || '',
-            unitName: head[2] || '章', total: +head[3] || units.length || 10,
-            grade: '不限', intro: '', tag: '语文 · 批量导入', cover: '',
-            qEnabled: false, autoNum: true, on: false, published: false,
-            createdAt: Date.now(), units: units, students: [], progress: {}
-          });
-          DB.set('books', books);
-          ADMIN.closeDrawer(); ADMIN.toast('已导入《' + head[0] + '》' + units.length + ' 个单元'); render();
-        });
-      }
-    });
+  /* ---------- 分类筛选条 ---------- */
+  document.getElementById('btags').addEventListener('click', function (e) {
+    var chip = e.target.closest('.pttag');
+    if (!chip) return;
+    var v = chip.getAttribute('data-tag');
+    var next = v ? +v : null;
+    if (next === state.tagId) return;
+    state.tagId = next;
+    loadBooks(true);
   });
 
-  /* ---------- 卡片事件 ---------- */
+  /* ---------- 加载更多 ---------- */
+  document.getElementById('more').addEventListener('click', function (e) {
+    if (e.target.closest('#more-btn')) loadBooks(false);
+  });
+
+  /* ---------- 卡片事件（服务端书 → 本地镜像只承载目录/配题） ---------- */
   document.getElementById('cards').addEventListener('click', function (e) {
     var btn = e.target.closest('button[data-act]');
-    if (!btn) return;
+    if (!btn || btn.disabled) return;
     var card = e.target.closest('.card');
-    var books = DB.get('books', []);
-    var book = books.filter(function (x) { return x.id === card.getAttribute('data-id'); })[0];
-    if (!book) return;
+    if (!card) return;
+    var sid = +card.getAttribute('data-id');
+    var sb = state.items.filter(function (x) { return x.id === sid; })[0];
+    if (!sb) return;
     var act = btn.getAttribute('data-act');
-    if (act === 'units') openUnits(book);
-    if (act === 'edit') openForm(book);
-    if (act === 'pub') {
-      book.published = !book.published;
-      if (book.published) book.on = true;
-      DB.set('books', books);
-      ADMIN.toast(book.published ? '已发布：学生端书架可见，可产生每日阅读任务' : '已下架');
-      render();
-    }
+
+    if (act === 'edit') { openForm(sb); return; }
+
     if (act === 'del') {
+      /* 后端 deleteBook(Long id) 无 @RequestBody → id 走 query 参数绑定（POST /admin/book/delete?id=xx） */
       ADMIN.confirm({
-        title: '删除《' + book.title + '》？', danger: true, ok: '删除',
-        text: '整本书的目录与配题都会移除；已产生的阅读进度与「每篇一问」记录保留在学生端。',
+        title: '删除《' + sb.name + '》？', ok: '删除', danger: true,
+        text: '删除后书目下架（软删），学生端不再显示，本书章节随之不可达。确定删除吗？',
         onOk: function () {
-          if (book.cover) DB.imgDel(book.cover);
-          DB.set('books', books.filter(function (x) { return x.id !== book.id; }));
-          DB.txtGC();                                  /* 这本书的章节正文一并回收 */
-          ADMIN.toast('已删除'); render();
+          ADMIN.api('/admin/book/delete?id=' + sb.id, { method: 'POST' })
+            .then(function () {
+              /* 本地镜像（目录/配题快照）一并清掉 */
+              DB.set('books', DB.get('books', []).filter(function (x) { return x.sid !== sb.id; }));
+              ADMIN.toast('已删除《' + sb.name + '》');
+              loadBooks(true);
+            })
+            .catch(function (e) { ADMIN.toast(e.message || '删除失败，请稍后再试', 'warn'); });
         }
       });
+      return;
+    }
+
+    if (act === 'units') {
+      var m = mirrorOf(sb);
+      openUnits({
+        id: m.id, sid: sb.id, title: sb.name, author: sb.author,
+        unitName: sb.unitName, total: sb.chapters, cover: sb.cover,
+        autoNum: m.autoNum, qEnabled: m.qEnabled
+      });
+      /* 抽屉关闭后刷新卡片（章节增删会变 chapterCount，需重新拉列表） */
+      var ob = new MutationObserver(function () {
+        if (!document.getElementById('drawer')) { ob.disconnect(); loadBooks(true); }
+      });
+      ob.observe(document.body, { childList: true });
     }
   });
 
-  render();
+  /* ---------- 初始化：分类表 + 首屏书目 ---------- */
+  ADMIN.bookTagList().then(function (list) {
+    state.tags = list;
+    drawTags();
+  });
+  loadBooks(true);
 })();
 </script>
 </body>

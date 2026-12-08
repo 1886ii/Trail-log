@@ -4,8 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#F5F6F8">
+<link rel="icon" type="image/x-icon" href="favicon.ico">
 <title>学生详情 · 学迹管理端</title>
-<link rel="stylesheet" href="style.css?v=20261021c">
+<link rel="stylesheet" href="style.css?v=20261114c">
 </head>
 <body data-page="students" data-title="学生详情" data-sub="档案、权限、学习数据都在这一页">
 
@@ -77,7 +78,7 @@
           </section>
 
           <section class="sec">
-            <div class="sec-title">功能权限 <span class="count">· 与上面的「可见范围」是两回事</span></div>
+            <div class="sec-title">功能权限 <span class="count">· 上层是页面访问权限四档，下层细调</span></div>
             <div class="card" id="perm-card"></div>
           </section>
 
@@ -93,8 +94,8 @@
   </div>
 </div>
 
-<script src="demo.js?v=20261021c"></script>
-<script src="admin.js?v=20261021c"></script>
+<script src="demo.js?v=20261114c"></script>
+<script src="admin.js?v=20261114c"></script>
 <script>
 (function () {
   var E = ADMIN.esc, I = ADMIN.icon;
@@ -113,7 +114,7 @@
 
   var isCur = s.id === ADMIN.currentId();
   var isOff = s.status === 'disabled';
-  var daysLeft = s.examDate ? Math.max(0, Math.round((new Date(s.examDate) - Date.now()) / 86400000)) : null;
+  var acc = ADMIN.accessOf(s);
 
   /* ---------- 头部 ---------- */
   /* 真实学情（来自孩子端作答流水，不是手填的） */
@@ -138,17 +139,19 @@
           '</div>' +
           '<div class="chipline" style="margin-top:8px">' +
             '<span class="pill">' + E(s.grade) + ' ' + E(s.term || '') + '</span>' +
-            '<span class="pill">' + E(s.edition) + '</span>' +
+            '<span class="pill">' + E(s.edition || '') + '</span>' +
             '<span class="pill">账号 <b>' + E(s.account) + '</b></span>' +
-            '<span class="pill">主攻 <b>' + E(DB.mainSubject(s) || '—') + '</b></span>' +
-            '<span class="pill">目标合计 <b>' + DB.targetSum(s) + '</b> 分</span>' +
-            (daysLeft !== null ? '<span class="pill">距' + E(s.examName) + ' <b>' + daysLeft + '</b> 天</span>' : '') +
+            '<span class="pill">每日 <b>' + E(String(s.dailyCount || '10')) + '</b> 题</span>' +
+            '<span class="pill">' + E(ADMIN.ACCESS_LABELS[acc]) + '</span>' +
             '<span class="pill">连续打卡 <b>' + s.streak + '</b> 天</span>' +
             (sub7.n ? '<span class="pill">近 7 天做题 <b>' + sub7.n + '</b> 道 · 正确率 <b>' + sub7.right + '%</b></span>' : '') +
             (mkS.open ? '<span class="pill">错题待订正 <b>' + mkS.open + '</b> 道</span>' : '') +
           '</div>' +
-          '<div class="row-meta" style="margin-top:8px">当前单元：' + E(s.unit || '未设置') +
-            '　·　每日新词 ' + (s.wordPerDay || 8) + ' 个<span class="muted">（孩子自己设）</span></div>' +
+          '<div class="row-meta" style="margin-top:8px">' +
+            E([s.school, s.cls].filter(Boolean).join(' · ') || '学校 / 班级未填写') +
+            '　·　科目目标 ' + (DB.onSubj(s).length
+              ? DB.onSubj(s).map(function (x) { return E(x.name) + (x.target ? ' ' + E(x.target) + '分' : ''); }).join(' / ')
+              : '未设置') + '</div>' +
         '</div>' +
         '<div class="btn-row">' +
           '<button class="btn btn-sm" id="h-cur"' + (isCur ? ' disabled' : '') + '>' + (isCur ? '已是当前' : '切为当前') + '</button>' +
@@ -252,35 +255,34 @@
   }
   document.getElementById('profile').innerHTML = kv(ADMIN.stuRows(s));
 
-  /* ---------- 用户端账号（2026-10-16 起没有绑定码） ---------- */
-  document.getElementById('bind').innerHTML = kv([
-    ['登录账号', '<code style="font-size:14px;font-weight:600">' + E(s.account) + '</code>' +
-      ' <span class="muted">（账号即学生，1 账号 = 1 学生）</span>'],
-    ['初始密码', s.pwdChanged
-      ? '<span class="chip ok">孩子已自行修改</span> <span class="muted">· 重置后会生成新的</span>'
-      : '<span class="mono" style="font-size:15px;font-weight:600;letter-spacing:1.5px">' + E(s.pwdInit || '—') + '</span>' +
-        ' <span class="muted">· 6 位数字</span>'],
-    ['激活状态', s.activated
-      ? '<span class="chip ok">已激活</span> <span class="muted">· ' + ADMIN.ago(s.activatedAt) + '首次登录</span>'
-      : '<span class="chip warn">待激活</span> <span class="muted">· 把账号密码给孩子即可</span>'],
-    ['最近登录设备', s.lastDevice ? E(s.lastDevice) : '<span class="muted">—</span>'],
-    ['账号状态', isOff
-      ? '<span class="chip danger">已停用</span> <span class="muted">· ' + ADMIN.ago(s.disabledAt || Date.now()) + '停用，数据保留</span>'
-      : '<span class="chip ok">在用</span>'],
-    ['可见范围', '<span class="chip ' + (s.vis === '家人可见' ? 'ok' : '') + '">' + E(s.vis) + '</span>'],
-    ['功能权限', (function () {
-      var pp = DB.permOf(s).preset;
-      return '<span class="chip ' + (pp === 'full' ? 'ok' : (pp === 'readonly' ? 'warn' : 'brand')) + '">' +
-        DB.permLabelOf(s) + '</span>';
-    })()],
-    ['最近活跃', s.lastActive ? ADMIN.ago(s.lastActive) : '从未登录']
-  ]);
+  /* ---------- 用户端账号（2026-10-16 起没有绑定码） ----------
+     抽成函数：权限卡切 userAccess 档后要重渲染，账号卡的权限行跟着刷新 */
+  function renderBind() {
+    document.getElementById('bind').innerHTML = kv([
+      ['登录账号', '<code style="font-size:14px;font-weight:600">' + E(s.account) + '</code>' +
+        ' <span class="muted">（账号即学生，1 账号 = 1 学生）</span>'],
+      ['初始密码', s.pwdChanged
+        ? '<span class="chip ok">孩子已自行修改</span> <span class="muted">· 重置后会生成新的</span>'
+        : '<span class="mono" style="font-size:15px;font-weight:600;letter-spacing:1.5px">' + E(s.pwdInit || '—') + '</span>' +
+          ' <span class="muted">· 6 位数字</span>'],
+      ['激活状态', s.activated
+        ? '<span class="chip ok">已激活</span> <span class="muted">· ' + ADMIN.ago(s.activatedAt) + '首次登录</span>'
+        : '<span class="chip warn">待激活</span> <span class="muted">· 把账号密码给孩子即可</span>'],
+      ['最近登录设备', s.lastDevice ? E(s.lastDevice) : '<span class="muted">—</span>'],
+      ['账号状态', isOff
+        ? '<span class="chip danger">已停用</span> <span class="muted">· ' + ADMIN.ago(s.disabledAt || Date.now()) + '停用，数据保留</span>'
+        : '<span class="chip ok">在用</span>'],
+      ['功能权限', '<span class="chip ' + (acc === 3 ? 'ok' : (acc === 0 ? 'warn' : 'brand')) + '">' +
+        E(ADMIN.ACCESS_LABELS[acc]) + '</span> <span class="muted">· user_access ' + acc + '</span>'],
+      ['最近活跃', s.lastActive ? ADMIN.ago(s.lastActive) : '从未登录']
+    ]);
+  }
+  renderBind();
   document.getElementById('bind-act').innerHTML =
     '<div class="btn-row">' +
       '<button class="btn btn-sm" id="b-copy">' + I('copy') + '复制账号</button>' +
       '<button class="btn btn-sm" id="b-pwd">' + I('refresh') + '重置密码</button>' +
       '<button class="btn btn-sm" id="b-kick">' + I('logout') + '强制下线</button>' +
-      '<button class="btn btn-sm" id="b-vis">改可见范围</button>' +
       '<button class="btn btn-sm" id="b-off">' + (isOff ? '恢复使用' : '停用账号') + '</button>' +
       '<button class="btn btn-sm btn-danger" id="b-del">' + I('trash') + '删除学生</button>' +
     '</div>' +
@@ -325,29 +327,8 @@
     ADMIN.toast('已强制下线，孩子需要重新登录');
     setTimeout(function () { location.reload(); }, 400);
   });
-  document.getElementById('b-vis').addEventListener('click', function () {
-    ADMIN.modal({
-      title: '可见范围 · ' + s.name,
-      body: '<div class="seg" id="m-vis">' + ['仅自己', '家人可见'].map(function (v) {
-          return '<button type="button" data-val="' + v + '" class="' + (s.vis === v ? 'on' : '') + '">' + v + '</button>';
-        }).join('') + '</div>' +
-        '<p class="hint" style="margin-top:12px">' +
-        '「家人可见」：你能在管理端看到这位学生的全部资料与记录（含发帖内容）。' +
-        '用户端不会提示「谁在看」，避免被监视感。</p>',
-      foot: '<button class="btn" data-x="no">取消</button><button class="btn btn-primary" data-x="ok">保存</button>',
-      onMount: function (m) {
-        ADMIN.seg('#m-vis');
-        m.querySelector('[data-x="no"]').addEventListener('click', ADMIN.closeModal);
-        m.querySelector('[data-x="ok"]').addEventListener('click', function () {
-          s.vis = ADMIN.segVal(m.querySelector('#m-vis'));
-          DB.set('students', students);
-          ADMIN.closeModal(); ADMIN.toast('已更新可见范围');
-          setTimeout(function () { location.reload(); }, 300);
-        });
-      }
-    });
-  });
   /* 「解除绑定」已随绑定码一起退役：账号即学生，不需要解绑；
+     「改可见范围」已随 UserAddDTO 定稿删除（vis 不在 DTO 字段里）；
      要断设备用「强制下线」，要换密码用「重置密码」。 */
 
   /* ---------- 功能权限（8 个开关 + 四档预设） ----------
@@ -358,7 +339,17 @@
     var tiers = ['full', 'learn', 'task', 'readonly'];
     var onN = DB.PERM_KEYS.filter(function (k) { return p.mods[k]; }).length;
 
-    var html = '<div class="perm-tier">' +
+    /* userAccess 四档（与建档下拉同口径）；切档联动本地 perm 演示数据 */
+    var ACC_PERM = { 3: 'full', 2: 'learn', 1: 'readonly', 0: 'readonly' };
+    var html = '<div class="sf-tip" style="margin-bottom:6px">页面访问权限 · user_access（建档同口径）</div>' +
+      '<div class="perm-tier" style="margin-bottom:14px">' +
+      [0, 1, 2, 3].map(function (n) {
+        return '<button type="button" class="perm-t' + (acc === n ? ' on' : '') +
+          '" data-acc="' + n + '">' + n + ' · ' + ADMIN.ACCESS_LABELS[n] + '</button>';
+      }).join('') + '</div>';
+
+    html += '<div class="sf-tip" style="margin-bottom:6px">功能细调 · 8 开关（本地演示数据）</div>' +
+      '<div class="perm-tier">' +
       tiers.map(function (k) {
         return '<button type="button" class="perm-t' + (p.preset === k ? ' on' : '') +
           '" data-tier="' + k + '">' + DB.PERM_PRESETS[k].label + '</button>';
@@ -390,6 +381,19 @@
   }
 
   document.getElementById('perm-card').addEventListener('click', function (e) {
+    var accBtn = e.target.closest('[data-acc]');
+    if (accBtn) {
+      var n = parseInt(accBtn.getAttribute('data-acc'), 10);
+      s.userAccess = n;
+      s.perm = DB.permNew({ 3: 'full', 2: 'learn', 1: 'readonly', 0: 'readonly' }[n], Date.now());
+      acc = n;
+      DB.set('students', students);
+      renderBind();
+      renderPerm();
+      ADMIN.toast('已切到「' + ADMIN.ACCESS_LABELS[n] + '」（user_access ' + n + '）');
+      return;
+    }
+
     var tier = e.target.closest('[data-tier]');
     if (tier) {
       var tk = tier.getAttribute('data-tier');

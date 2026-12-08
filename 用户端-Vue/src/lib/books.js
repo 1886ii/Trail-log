@@ -159,6 +159,32 @@ var QBANK = {
 };
 
 /* ============================================================
+   SRV · 服务端书目登记表（key = 'sv' + 后端书 id）
+   ReadingView 拉到书单/点开服务端书时注册进来，ReadView 共用；
+   meta 形状对齐 BOOKS 条目（title/author/unitName/total/tag），
+   units/asks 恒为空 —— 目录走 /user/chapter/list，正文走 /user/chapter/get_info。
+   刷新页面后 SRV 清空，由 ReadingView 重新注册；阅读进度存 S.books['sv'+id]。
+   ============================================================ */
+var SRV = {};
+
+function srvRegister(b) {
+  /* 入参兼容两种形状：后端原始对象（sid）/ normalizeBook 归一化对象（id） */
+  var sid = (b.sid != null) ? b.sid : b.id;
+  var key = 'sv' + sid;
+  SRV[key] = {
+    id: key, sid: sid,
+    title: b.title || b.name || ('书目 ' + sid),
+    author: b.author || '',
+    unitName: b.unitName || '章',
+    total: b.chapters || 0,
+    tag: b.tagName || b.tag || '',
+    qEnabled: false,
+    units: [], asks: null
+  };
+  return SRV[key];
+}
+
+/* ============================================================
    RD · 阅读状态（localStorage['xj-reading']）
    S = { cur: 书id, checkins: {日期:{ch,min,ts}}, books:{ 书id:{done,answers,mastered} } }
    ============================================================ */
@@ -177,7 +203,15 @@ var RD = {
         S.books[id] = old && id === 'ltxz' ? old : { done: 0, answers: {}, mastered: [] };
       });
     }
-    if (!BOOKS[S.cur]) S.cur = 'ltxz';
+    /* 服务端书（key 以 sv 开头）本会话可能还没注册回来 —— 不重置，等 ReadingView
+       重新登记 SRV；只有非法本地书 id 才回落演示书目 */
+    if (!BOOKS[S.cur] && !/^sv/.test(String(S.cur))) S.cur = 'ltxz';
+    /* picked = 用户明确选过在读的书（书架/推荐位点过）。老库存没有这个标记，
+       用「有打卡或任一本书已读 > 0」补判 —— 有进度的人显然选过 */
+    if (S.picked === undefined) {
+      S.picked = !!(S.checkins && Object.keys(S.checkins).length)
+        || Object.keys(S.books).some(function (k) { return S.books[k] && S.books[k].done > 0; });
+    }
     /* 每本书补齐 msgs（留言墙）；缺了书的条目也要兜底（老库存 + 新增书目不崩），
        昆虫记开箱即「已读完 + 演示留言」，方便看效果 */
     Object.keys(BOOKS).forEach(function (id) {
@@ -186,6 +220,15 @@ var RD = {
       if (!b.msgs) b.msgs = [];
       if (!b.answers) b.answers = {};
       if (!b.mastered) b.mastered = [];
+    });
+    /* 服务端书的进度条目（老库存 + 服务端书中途加入都要兜底） */
+    Object.keys(S.books).forEach(function (id) {
+      if (BOOKS[id]) return;
+      var b = S.books[id];
+      if (!b.answers) b.answers = {};
+      if (!b.msgs) b.msgs = [];
+      if (!b.mastered) b.mastered = [];
+      if (typeof b.done !== 'number') b.done = 0;
     });
     if (!S.books.kcj.done && !S.books.kcj.msgs.length) {
       S.books.kcj.done = 8;
@@ -198,9 +241,10 @@ var RD = {
   },
   book: function (S) { return BOOKS[S.cur]; },
   done: function (S) { var b = S.books[S.cur]; return b ? b.done : 0; },
-  /* 当前该读的篇目 = 已读数 + 1 */
+  /* 当前该读的篇目 = 已读数 + 1（服务端书 SRV 还没登记时退回 done+1，别崩） */
   curChapter: function (S) {
-    var B = BOOKS[S.cur];
+    var B = BOOKS[S.cur] || SRV[S.cur];
+    if (!B || !B.total) return this.done(S) + 1;
     return Math.min(this.done(S) + 1, B.total);
   },
   dstr: function (d) {
@@ -217,6 +261,7 @@ var RD = {
   checkin: function (S, ch, min) {
     var d = new Date();
     S.checkins[this.dstr(d)] = { ch: ch, min: min || 0, ts: d.getTime() };
+    S.picked = true;
     var b = S.books[S.cur];
     if (ch > b.done) b.done = ch;
     this.save(S);
@@ -231,5 +276,5 @@ var RD = {
 };
 
 /* ESM 桥接：books.js 原本是全局脚本，这里以模块形式导出 */
-export { BOOKS, QBANK, RD };
+export { BOOKS, QBANK, RD, SRV, srvRegister };
 export default BOOKS;

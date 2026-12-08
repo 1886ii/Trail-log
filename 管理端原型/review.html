@@ -4,8 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#F5F6F8">
+<link rel="icon" type="image/x-icon" href="favicon.ico">
 <title>审核队列 · 学迹管理端</title>
-<link rel="stylesheet" href="style.css?v=20261021c">
+<link rel="stylesheet" href="style.css?v=20261114c">
 </head>
 <body data-page="review" data-title="审核队列" data-sub="AI 预筛过的题，低置信的才需要你过一眼">
 
@@ -53,8 +54,8 @@
   </div>
 </div>
 
-<script src="demo.js?v=20261021c"></script>
-<script src="admin.js?v=20261021c"></script>
+<script src="demo.js?v=20261114c"></script>
+<script src="admin.js?v=20261114c"></script>
 <script>
 (function () {
   var E = ADMIN.esc, I = ADMIN.icon;
@@ -106,7 +107,7 @@
     }).join('') + '</div>';
   }
   function card(q) {
-    var text = q.stem.replace(/<[^>]+>/g, '');
+    var text = ADMIN.mathPlain(q.stem);
     var subFigs = (q.subs || []).map(function (s, i) {
       return figs(s.imgs).replace('<div class="q-figs">',
         '<div class="q-figs"><span class="q-fig-lb">第 ' + (i + 1) + ' 题配图</span>');
@@ -162,8 +163,8 @@
       ADMIN.drawer({
         title: '编辑后通过 · ' + q.id,
         body: '<div class="form-grid">' +
-          '<div class="field"><label>题干</label><textarea class="ta" id="e-stem">' +
-            E(q.stem.replace(/<[^>]+>/g, '')) + '</textarea>' +
+          '<div class="field"><label>题干（支持 <code>\\(6n^3-2n^2\\)</code> 公式写法，展示为上/下标）</label><textarea class="ta" id="e-stem">' +
+            E(ADMIN.mathPlain(q.stem)) + '</textarea>' +
             ADMIN.imgs.html({ label: '题干配图', hint: '可替换 / 删掉 AI 配错的图' }) + '</div>' +
           (q.options ? '<div class="field"><label>选项（每行一个，第一行为正确答案）</label><textarea class="ta" id="e-opts">' +
             q.options.join('\n') + '</textarea></div>' : '') +
@@ -176,7 +177,7 @@
           ADMIN.imgs.set(d.querySelector('.imgbox[data-imgs]'), q.stemImgs || []);
           d.querySelector('[data-x="no"]').addEventListener('click', ADMIN.closeDrawer);
           d.querySelector('[data-x="ok"]').addEventListener('click', function () {
-            q.stem = d.querySelector('#e-stem').value.trim() || q.stem;
+            q.stem = ADMIN.mathRaw(d.querySelector('#e-stem').value.trim()) || q.stem;
             var editedIm = ADMIN.imgs.read(d.querySelector('.imgbox[data-imgs]'));
             if (editedIm.length) q.stemImgs = editedIm; else delete q.stemImgs;
             if (q.options) {
@@ -221,7 +222,7 @@
                 subject: q.subject, type: q.type, kp: q.kp, star: q.star, difficulty: q.difficulty,
                 score: q.score, status: 'pending', conf: +(q.conf + 0.08 > 0.99 ? 0.99 : q.conf + 0.08).toFixed(2),
                 source: 'AI', by: 'AI · 按退回原因重出', at: Date.now(),
-                stem: q.stem.replace(/<[^>]+>/g, '') + '（重出版：已按「' + reason + '」调整）',
+                stem: ADMIN.mathPlain(q.stem) + '（重出版：已按「' + reason + '」调整）',
                 options: q.options, answer: q.answer, expl: q.expl,
                 points: q.points, used: 0, right: 0, flag: '重出题：请确认已解决「' + reason + '」'
               });

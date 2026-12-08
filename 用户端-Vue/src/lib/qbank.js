@@ -706,6 +706,7 @@ function qBlankOk(val, blank) {
       if (nv && na && (nv === na || nv.indexOf(na) >= 0 || na.indexOf(nv) >= 0)) return true;
     } else {                                   /* strict：严格逐字（古诗文默写） */
       if (qNorm(val) === qNorm(accept[i])) return true;
+      if (qNumEq(val, accept[i])) return true; /* 数值兜底：与后端 AnswerGrader 同口径，20N=20 不误伤文字题 */
     }
   }
   return false;

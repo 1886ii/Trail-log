@@ -7,35 +7,78 @@
    SVG foreignObject —— 服务端渲染也能复用同一份模板。
    配色只允许用设计令牌（--brand / 九科色 / --gold），不另造颜色。
    ============================================================ */
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
 import { useRouter } from 'vue-router';
 import posterCss from '../styles/poster.css?raw';
 import { theme, applyTheme } from '../lib/theme.js';
 import { readProfile } from '../lib/profile.js';
+import { fetchActiveDays } from '../lib/taskApi.js';
 
 const router = useRouter();
 
-/* 数据入口：正式版由服务端替换成真实周报快照 */
-const WEEKLY = window.__WEEKLY__ || {
-  week: '第 41 周 · 10.05 – 10.11',
-  streak: 7,
-  title: '坚持之星',
-  completeRate: 88,
-  accuracy: 81,
-  words: 40,
+/* 数据口径：不放假数据。
+   · streak / week / days / madeAt：GET /user/task/active_days（task_finished 完成任务数）真实计算；
+   · completeRate / accuracy / words / subjects / summary / tips：周报后端接口尚未实现 → 0 / 空，
+     正式版接周报快照后填充。 */
+const WEEKLY = reactive({
+  week: '',
+  streak: 0,
+  title: '',
+  completeRate: 0,
+  accuracy: 0,
+  words: 0,
   subjects: [
-    { name: '数学', rate: 86, key: 'math' },
-    { name: '英语', rate: 74, key: 'en' },
-    { name: '语文', rate: 68, key: 'cn' }
+    { name: '数学', rate: 0, key: 'math' },
+    { name: '英语', rate: 0, key: 'en' },
+    { name: '语文', rate: 0, key: 'cn' }
   ],
   days: [
-    { d: '一', n: 3 }, { d: '二', n: 2 }, { d: '三', n: 4 }, { d: '四', n: 1 },
-    { d: '五', n: 4 }, { d: '六', n: 3 }, { d: '日', n: 2 }
+    { d: '一', n: 0 }, { d: '二', n: 0 }, { d: '三', n: 0 }, { d: '四', n: 0 },
+    { d: '五', n: 0 }, { d: '六', n: 0 }, { d: '日', n: 0 }
   ],
-  summary: '数学正确率从 74% 升到 80%，主要来自一元二次方程的巩固；英语的完形填空连续两周没动过。',
-  tips: ['① 把英语完形填空排进每日任务，每天 2 题', '② 周三只完成 1 项，试试把开始时间提到 20:00'],
-  madeAt: '2026 年 10 月 11 日'
-};
+  summary: '',
+  tips: [],
+  madeAt: ''
+});
+
+function dateKey(dt) {
+  const p = (x) => (x < 10 ? '0' + x : '' + x);
+  return dt.getFullYear() + '-' + p(dt.getMonth() + 1) + '-' + p(dt.getDate());
+}
+
+/* 从 active_days 计算本周打卡条 + 连续天数 + 周次/生成日期 */
+async function loadWeekly() {
+  const r = await fetchActiveDays(10);
+  const map = (r.ok && r.map) ? r.map : null;   /* 失败 = 全 0，结构完整数字真实 */
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const mon = new Date(today);
+  mon.setDate(today.getDate() - ((today.getDay() + 6) % 7));   /* 本周一 */
+  const sun = new Date(mon); sun.setDate(mon.getDate() + 6);
+  const names = ['一', '二', '三', '四', '五', '六', '日'];
+
+  let weekDone = 0;
+  WEEKLY.days = names.map((d, i) => {
+    const dt = new Date(mon); dt.setDate(mon.getDate() + i);
+    const n = dt > today ? 0 : (map ? (map.get(dateKey(dt)) || 0) : 0);
+    if (n > 0) weekDone++;
+    return { d, n };
+  });
+
+  /* 连续天数：今天没完成从昨天起算（今天还没过完，不打断连续） */
+  let s = 0;
+  if (map) {
+    const cur = new Date(today);
+    if (!map.get(dateKey(cur))) cur.setDate(cur.getDate() - 1);
+    while (map.get(dateKey(cur))) { s++; cur.setDate(cur.getDate() - 1); }
+  }
+  WEEKLY.streak = s;
+
+  const weekNo = Math.ceil((((mon - new Date(mon.getFullYear(), 0, 1)) / 864e5) + 1) / 7);
+  WEEKLY.week = '第 ' + weekNo + ' 周 · ' + (mon.getMonth() + 1) + '.' + mon.getDate() +
+    ' – ' + (sun.getMonth() + 1) + '.' + sun.getDate();
+  WEEKLY.title = s >= 5 ? '稳进者' : (s >= 1 ? '坚持之星' : '本周起步');
+  WEEKLY.madeAt = today.getFullYear() + ' 年 ' + (today.getMonth() + 1) + ' 月 ' + today.getDate() + ' 日';
+}
 
 const SUB_KEY = {
   '语文': 'cn', '数学': 'math', '英语': 'en', '物理': 'phy', '化学': 'che',
@@ -215,6 +258,7 @@ onMounted(() => {
   syncPosterTheme();
   fit();
   window.addEventListener('resize', fit);
+  loadWeekly();   /* 周报数字：active_days 真实计算 */
 });
 
 onBeforeUnmount(() => {

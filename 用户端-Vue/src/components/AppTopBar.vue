@@ -14,13 +14,20 @@ const router = useRouter();
 const menuOpen = ref(false);
 
 const user = computed(() => auth.user || { name: '同学', initial: '同', role: '学生' });
+const isGuest = computed(() => !!(auth.user && auth.user.guest));
 const activeId = computed(() => route.meta.nav || route.name);
 
-/* 头像：有上传图就用图，否则用姓氏首字色块 */
+/* 头像：登录态只用会话里的 avatar（后端下发，空即空回落首字母色块，
+   不再回落本地档案缓存——否则测试期写进 xj-profile 的旧路径会一直盖住兜底）；
+   游客无后端，仍回落本地档案缓存 */
 const avatarUrl = computed(() => {
+  const s = auth.user;
+  if (s && !s.guest) return (s && s.avatar) || '';
   const p = stGetJSON('xj-profile', {}) || {};
   return p.avatar || '';
 });
+const avatarFail = ref(false);
+watch(avatarUrl, () => { avatarFail.value = false; });
 
 /* 错题本待订正数：直接读存储，不依赖题库（顶栏每页都能显示红点） */
 const mkPending = computed(() => {
@@ -50,8 +57,10 @@ function go(name) {
 }
 
 function doLogout() {
-  signOut();
   closeMenu();
+  /* 访客没有「退出」一说，直接去登录页 */
+  if (isGuest.value) { router.push({ name: 'login' }); return; }
+  signOut();
   router.replace({ name: 'login' });
 }
 </script>
@@ -82,7 +91,7 @@ function doLogout() {
         <button class="avatar avatar-btn" type="button"
                 aria-haspopup="true" :aria-expanded="menuOpen ? 'true' : 'false'"
                 title="个人中心" @click.stop="menuOpen = !menuOpen">
-          <img v-if="avatarUrl" :src="avatarUrl" alt="">
+          <img v-if="avatarUrl && !avatarFail" :src="avatarUrl" alt="" @error="avatarFail = true">
           <template v-else>{{ user.initial || '同' }}</template>
         </button>
 
@@ -97,12 +106,15 @@ function doLogout() {
           <button type="button" class="avatar-menu-item" @click="go('myposts')">
             <VIcon name="pencil" />我的记录
           </button>
+          <button type="button" class="avatar-menu-item" @click="go('answerHistory')">
+            <VIcon name="check" />作答记录
+          </button>
           <button type="button" class="avatar-menu-item" @click="go('mistakes')">
             <VIcon name="mistake" />我的错题
             <span v-if="mkPending > 0" class="avatar-menu-badge">{{ mkPending }}</span>
           </button>
           <button type="button" class="avatar-menu-item danger" @click="doLogout">
-            <VIcon name="logout" />退出登录
+            <VIcon :name="isGuest ? 'user' : 'logout'" />{{ isGuest ? '去登录' : '退出登录' }}
           </button>
         </div>
       </div>

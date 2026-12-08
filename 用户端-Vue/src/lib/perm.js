@@ -12,8 +12,22 @@ export const PERM_PRESETS = {
   full:     { label: '全功能',   mods: { home: 1, daily: 1, reading: 1, essay: 1, all: 1, mistakes: 1, posts: 1, post: 1 } },
   learn:    { label: '学习专注', mods: { home: 1, daily: 1, reading: 1, essay: 1, all: 1, mistakes: 1, posts: 1, post: 0 } },
   task:     { label: '只做任务', mods: { home: 1, daily: 1, reading: 0, essay: 0, all: 0, mistakes: 0, posts: 0, post: 0 } },
-  readonly: { label: '仅看记录', mods: { home: 0, daily: 0, reading: 0, essay: 0, all: 0, mistakes: 0, posts: 1, post: 0 } }
+  readonly: { label: '仅看记录', mods: { home: 0, daily: 0, reading: 0, essay: 0, all: 0, mistakes: 0, posts: 1, post: 0 } },
+
+  /* —— 后端 userAccess 0~3 一一对应（登录接口只回这一个数字） ——
+     0 = 只能看记录流与我的记录；1 = 再加阅读；
+     2 = 除「九科」外的全部；3 = 全部 */
+  acc0: { label: '仅看记录',     mods: { home: 1, daily: 0, reading: 0, essay: 0, all: 0, mistakes: 0, posts: 1, post: 0 } },
+  acc1: { label: '记录 + 阅读',  mods: { home: 1, daily: 0, reading: 1, essay: 0, all: 0, mistakes: 0, posts: 1, post: 0 } },
+  acc2: { label: '除九科外全部', mods: { home: 1, daily: 1, reading: 1, essay: 1, all: 0, mistakes: 1, posts: 1, post: 1 } },
+  acc3: { label: '全部权限',     mods: { home: 1, daily: 1, reading: 1, essay: 1, all: 1, mistakes: 1, posts: 1, post: 1 } }
 };
+
+/* userAccess → 档位 key。越界（null / 4 / 负数）回落 full，宁可多给不可误锁 */
+export const ACCESS_PRESETS = ['acc0', 'acc1', 'acc2', 'acc3'];
+export function accessPreset(n) {
+  return typeof n === 'number' && ACCESS_PRESETS[n] ? ACCESS_PRESETS[n] : 'full';
+}
 
 export const PERM_MODS = ['home', 'daily', 'reading', 'essay', 'all', 'mistakes', 'posts', 'post'];
 
@@ -47,7 +61,13 @@ function presetOf(k) {
 
 /* 老会话 / 访客没有 perm → 按全功能走，不误锁 */
 export function loadPerm(s) {
-  const raw = s && s.perm;
+  if (!s) return presetOf('full');
+
+  /* 真后端口径：登录只回 userAccess 数字，优先按它翻译成档位；
+     perm 字段只留给原型期的管理端预设（full/learn/task/readonly） */
+  if (typeof s.userAccess === 'number') return presetOf(accessPreset(s.userAccess));
+
+  const raw = s.perm;
   if (!raw) return presetOf('full');
   if (typeof raw === 'string') return presetOf(raw);
   const src = raw.mods || {};

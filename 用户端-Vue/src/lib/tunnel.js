@@ -190,7 +190,7 @@ export function createTunnel(opts) {
     /* 可见范围角标 */
     if (cw > 104) {
       const vv = visOf(c.p);
-      const vcol = vv === '公开' ? '#B7D2FF' : (vv === '家人可见' ? '#9FE7C0' : '#C9D1E8');
+      const vcol = vv === '公开' ? '#B7D2FF' : '#C9D1E8';   /* 两档口径：公开蓝 / 仅自己灰 */
       const fs = Math.max(8, cw * 0.058);
       ctx.font = '600 ' + fs.toFixed(1) +
         'px -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';

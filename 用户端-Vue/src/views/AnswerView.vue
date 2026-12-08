@@ -8,8 +8,9 @@
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { useRoute, useRouter, RouterLink } from 'vue-router';
 import { QB } from '../lib/qbank.js';
-import { SUBJ_C, LETTER, plain } from '../lib/fmt.js';
+import { SUBJ_C, LETTER, plain, mathHTML } from '../lib/fmt.js';
 import { FX } from '../lib/fx.js';
+import { submitAll, hydrateBank, getBankState } from '../lib/problemApi.js';
 
 const route = useRoute();
 const router = useRouter();
@@ -61,15 +62,19 @@ function load() {
   window.scrollTo(0, 0);
 }
 
-watch(() => route.query.id, load);
-onMounted(() => {
-  load();
+const bankState = ref('idle');
+watch(() => route.query.id, () => { if (bankState.value === 'srv') load(); });
+onMounted(async () => {
+  /* 先查后端今日题：只有真题（srv）才载入作答；没发布/没连通 → 空状态，不用 seed 假题 */
+  try { await hydrateBank(); } catch (e) { /* 状态由 getBankState 决定 */ }
+  bankState.value = getBankState();
+  if (bankState.value === 'srv') load();
   document.addEventListener('keydown', onKey);
 
   /* ?mkauto / ?mkright：无头验证旁路（与旧原型对齐）——
      故意答错 / 答对第一道小题 → 提交，把错题本动向写进 body 属性供断言 */
   const q = route.query;
-  if ('mkauto' in q || 'mkright' in q) mkAuto('mkright' in q);
+  if (('mkauto' in q || 'mkright' in q) && block.value) mkAuto('mkright' in q);
 });
 
 function mkAuto(right) {
@@ -111,11 +116,19 @@ function toastBox(msg) {
 
 function subjColor(name) { return SUBJ_C[name] || 'var(--brand)'; }
 
+/* 题干公式写法（\(6n^3-2n^2\) / x^2 / a_1）→ 上/下标 HTML */
+function mx(s) { return mathHTML(s); }
+
+/* 配图加载失败：隐藏这个 figure，不留破图占位 */
+function photoFail(f, ev) {
+  if (ev && ev.target && ev.target.parentNode) ev.target.parentNode.style.display = 'none';
+}
+
 /* 题干按 {{n}} 空位切开：文本段走 v-html，空位段渲染输入框 */
 function stemParts(item) {
   const blanks = item.blanks || [];
   const parts = [];
-  const s = String(item.stem || '');
+  const s = mathHTML(String(item.stem || ''));
   const re = /\{\{(\d+)\}\}/g;
   let last = 0, m;
   while ((m = re.exec(s))) {
@@ -300,7 +313,7 @@ function answeredCount(map) {
   return n;
 }
 
-function doSubmit() {
+async function doSubmit() {
   const b = block.value;
   const map = { ...ans };
   if (answeredCount(map) === 0) {
@@ -314,16 +327,55 @@ function doSubmit() {
   graded.value = true;
   activeBlank.value = 0;
 
-  /* 落盘（正式版 POST /attempts） */
+  /* 本地即时判分（断网也可看），随后整体提交由服务端复判、结果覆盖本地 */
   const gr = QB.gradeBlock(b, map);
-  gr.rows.forEach((r) => {
-    if (r.res.unanswered) return;
-    QB.save(r.item.id, {
-      ans: map[r.item.id], ok: r.res.ok, score: r.res.score, max: r.res.max,
+  const submitted = gr.rows.filter((r) => !r.res.unanswered);
+  submitted.forEach((r) => {
+    const ansOne = map[r.item.id];
+    const rec = {
+      ans: ansOne, ok: r.res.ok, score: r.res.score, max: r.res.max,
       hits: (r.res.hits || []).map((h) => h.point),
       at: Date.now()
-    });
+    };
+    QB.save(r.item.id, rec);
   });
+
+  /* 整体提交：本页题组全部小题一次发给服务端（一道题一条记录，服务端逐题判分落库）。
+     服务端口径：客观题（选择/填空/材料选填）直接比对标准答案；
+     主观题（简答等）后端按采分点给原型分 —— AI 判分在后端 //TODO 预留。
+     服务端结果回来 → 覆盖本地分数与 ok（防伪造，分数以服务端为准）。 */
+  const items = submitted.filter((r) => r.item.sid != null).map((r) => ({
+    problemId: r.item.sid,
+    submit: JSON.stringify({
+      ans: map[r.item.id], ms: 0, from: 'practice',
+      subject: b.subject || '', kp: b.kp || '', qid: 'sv' + r.item.sid
+    })
+  }));
+  if (items.length) {
+    try {
+      const srv = await submitAll(items, b.id);
+      if (srv.ok) {
+        submitted.forEach((r) => {
+          const sv = r.item.sid != null ? srv.byId[r.item.sid] : null;
+          const g = sv && sv.result;
+          if (!g) return;
+          r.res.ok = !!g.ok;
+          r.res.score = +(g.score || 0);
+          r.res.max = +(g.max || r.res.max);
+          r.res.mode = g.mode || r.res.mode;
+          if (g.hits) r.res.hits = g.hits.map((h) => ({ point: h }));
+          if (g.miss) r.res.miss = g.miss.map((h) => ({ point: h }));
+          /* 本地作答记录同步服务端分数（错题本/报告页读同一份） */
+          QB.save(r.item.id, {
+            ans: map[r.item.id], ok: r.res.ok, score: r.res.score, max: r.res.max,
+            hits: g.hits || [], at: Date.now()
+          });
+        });
+        gr.got = Math.round(submitted.reduce((s, r) => s + (+r.res.score || 0), 0) * 10) / 10;
+        gr.allOk = submitted.every((r) => r.res.ok);
+      }
+    } catch (e) { /* 断网：保留本地判分结果 */ }
+  }
 
   /* 错题本：答错自动收进来（次数 +1），答对顺手标成已订正 */
   let mkNew = 0, mkFixed = 0, mkBack = 0;
@@ -508,6 +560,14 @@ const tipText = computed(() => (graded.value
                         :disabled="graded" @click="toggleBlank(pt.n)">{{ blankLetter(pt.n) }}</button>
               </template>
             </p>
+            <!-- 材料配图（后端 photo）：inline SVG figures 之外的真实图片 -->
+            <div v-if="block.material.photos && block.material.photos.length" class="q-figures q-photos">
+              <figure v-for="(f, fi) in block.material.photos" :key="'mp' + fi" class="q-figure">
+                <img class="q-photo" :src="f.src" :alt="f.caption" loading="lazy"
+                     @error="photoFail(f, $event)">
+                <figcaption v-if="f.caption && f.src !== 'data:,'">{{ f.caption }}</figcaption>
+              </figure>
+            </div>
           </div>
 
           <p v-if="isInline" class="qm-inline-tip">材料里的 <b>?</b> 就是空位 —— 点它，从下面选一个词填进去。</p>
@@ -549,7 +609,7 @@ const tipText = computed(() => (graded.value
               </button>
             </div>
 
-            <div v-if="it.type !== 'fill_blank'" class="q-stem" v-html="it.stem"></div>
+            <div v-if="it.type !== 'fill_blank'" class="q-stem" v-html="mx(it.stem)"></div>
             <div v-else class="q-stem">
               <template v-for="(pt, pi) in stemParts(it)" :key="pi">
                 <span v-if="pt.t === 'html'" v-html="pt.v"></span>
@@ -612,7 +672,7 @@ const tipText = computed(() => (graded.value
             </button>
           </div>
 
-          <div v-if="it.type !== 'fill_blank'" class="q-stem" v-html="it.stem"></div>
+          <div v-if="it.type !== 'fill_blank'" class="q-stem" v-html="mx(it.stem)"></div>
           <div v-else class="q-stem">
             <template v-for="(pt, pi) in stemParts(it)" :key="pi">
               <span v-if="pt.t === 'html'" v-html="pt.v"></span>
@@ -629,6 +689,14 @@ const tipText = computed(() => (graded.value
             <figure v-for="(f, fi) in it.figures" :key="fi" class="q-figure">
               <span v-html="f.svg"></span>
               <figcaption v-if="f.caption">{{ f.caption }}</figcaption>
+            </figure>
+          </div>
+          <!-- 题干配图（后端 photo）：与内联 SVG figures 并列渲染 -->
+          <div v-if="it.photos && it.photos.length" class="q-figures q-photos">
+            <figure v-for="(f, fi) in it.photos" :key="'p' + fi" class="q-figure">
+              <img class="q-photo" :src="f.src" :alt="f.caption" loading="lazy"
+                   @error="photoFail(f, $event)">
+              <figcaption v-if="f.caption && f.src !== 'data:,'">{{ f.caption }}</figcaption>
             </figure>
           </div>
 
@@ -738,4 +806,12 @@ const tipText = computed(() => (graded.value
     <!-- 轻提示 -->
     <div class="q-toast" :class="{ on: !!toastMsg }">{{ toastMsg }}</div>
   </template>
+  <div v-else class="section reveal">
+    <div class="task-empty">
+      <div class="task-empty-ico">📭</div>
+      <p class="task-empty-t">今天还没有发布题目</p>
+      <p class="task-empty-s">题目由管理端在任务里布置，发布后才能作答。</p>
+      <p style="margin-top:14px"><RouterLink class="rpt-link" :to="{ name: 'practice' }">返回题目列表 →</RouterLink></p>
+    </div>
+  </div>
 </template>

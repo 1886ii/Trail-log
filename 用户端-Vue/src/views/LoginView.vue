@@ -2,12 +2,12 @@
 /* 登录页
    —— 账号由家长在管理端建档时开好（1 账号 = 1 学生），没有绑定码这一步
    —— 正式版把 login() 换成 POST /api/auth/login 即可，校验顺序保持不变 */
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import VIcon from '../components/VIcon.vue';
-import { auth, login, findAccount } from '../lib/session.js';
+import { auth, login } from '../lib/session.js';
 import { theme, toggleTheme } from '../lib/theme.js';
-import { firstAllowed } from '../lib/perm.js';
+import { firstAllowed, canPage } from '../lib/perm.js';
 
 const router = useRouter();
 const route = useRoute();
@@ -23,8 +23,10 @@ const loading = ref(false);
 const done = ref(false);
 const doneLabel = ref('登 录');
 
-/* 已登录提示条：旧版 app.js 是「有会话就显示」（访客降级也算一次会话），照旧对齐 */
-const lastSession = computed(() => auth.user || null);
+/* 已登录提示条：只对真实登录过的账号显示（访客会话不算「上次登录」） */
+const lastSession = computed(() =>
+  (auth.user && !auth.user.guest) ? auth.user : null
+);
 
 function onInput() {
   if (errText.value) { errText.value = ''; errField.value = ''; }
@@ -38,28 +40,33 @@ function showError(msg, field) {
   if (form) { form.classList.remove('shake'); void form.offsetWidth; form.classList.add('shake'); }
 }
 
-function onSubmit() {
+async function onSubmit() {
   if (loading.value || done.value) return;
-  const r = login(account.value, password.value, remember.value);
+
+  /* 真实请求：loading 期间按钮转圈，回来后转绿再跳 */
+  loading.value = true;
+  const r = await login(account.value, password.value, remember.value);
+  loading.value = false;
+
   if (!r.ok) { showError(r.msg, r.field); return; }
 
-  /* 与旧原型一致的节奏：转圈 850ms → 按钮转绿 → 再跳 */
-  loading.value = true;
+  done.value = true;
+  doneLabel.value = '登录成功';
 
   setTimeout(() => {
-    loading.value = false;
-    done.value = true;
-    doneLabel.value = r.first ? '首次登录 · 建议改密码' : '登录成功';
-
-    const target = route.query.next && typeof route.query.next === 'string'
-      ? route.query.next
+    const raw = route.query.next;
+    const target = (typeof raw === 'string' && raw.startsWith('/') && raw !== '/login')
+      ? raw
       : null;
 
-    setTimeout(() => {
-      if (target && target !== '/login') router.replace(target);
-      else router.replace({ name: firstAllowed().name });
-    }, r.first ? 900 : 420);
-  }, 850);
+    /* 目标页若超出这张账号的权限档，就别送进去看锁，直接落到第一个可用页 */
+    if (target) {
+      const hit = router.resolve(target);
+      const page = hit.meta && hit.meta.page;
+      if (!page || canPage(page)) { router.replace(target); return; }
+    }
+    router.replace({ name: firstAllowed().name });
+  }, 420);
 }
 
 function onForgot() {
@@ -69,11 +76,6 @@ function onForgot() {
 function continueSession() {
   router.replace({ name: firstAllowed().name });
 }
-
-onMounted(() => {
-  /* ?perm=readonly 这类原型期调试参数：登录后由管理端下发，这里不再处理 */
-  if (findAccount(account.value) === null && account.value) account.value = '';
-});
 </script>
 
 <template>
@@ -149,7 +151,7 @@ onMounted(() => {
                 </svg>
               </span>
               <input id="account" v-model="account" name="account" type="text" inputmode="email"
-                     autocomplete="username" placeholder="手机号或邮箱" required
+                     autocomplete="username" placeholder="请输入账号" required
                      :disabled="loading || done" @input="onInput">
             </div>
           </div>
@@ -193,9 +195,7 @@ onMounted(() => {
 
           <p class="auth-hint">
             账号由家长在管理端建档时开好（1 账号 = 1 学生），没有绑定码这一步。<br>
-            演示账号：<code>jiayu</code> / <code>815203</code> · 全功能　
-            <code>yutong</code> / <code>604712</code> · 学习专注　
-            <code>xiaozhou</code> / <code>390845</code> · 仅看记录
+            首次登录用家长给的 6 位初始密码，登录后到「个人中心」改掉。
           </p>
         </div>
       </form>

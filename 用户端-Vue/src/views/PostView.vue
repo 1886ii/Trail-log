@@ -5,18 +5,27 @@
    Quill 2 在这里是命令式组件：Vue 只负责外壳（标题 / 类型 /
    可见范围 / 卡片图 / 发布），编辑器本体、气泡条、取色板、大图
    预览、快捷键面板都按旧原型的 DOM 行为照搬，避免重写引入偏差。
-   数据落点仍是 localStorage('xj-feed')，正式版换 POST /api/posts。
+   后端链路（2026-11-12 接入）：
+   · 分类 GET /user/post_tag/list → 名字映射 postTagId
+   · 发布 pipeline：正文 data: 图逐张 POST /user/media/upload 换
+     /media URL → 组 contentDelta（唯一内容真源）→ POST /user/post/publish
+   · cover = 勾选卡片图 url 数组的 JSON 串；visibility 两档 0 公开/1 仅自己
+   · 本地 xj-feed 仍同步一份给首页/我的记录渲染（list 接口后端还没实现）
    ============================================================ */
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { loadPosts, savePosts, pidOf as feedPidOf } from '../lib/posts.js';
+import { loadPosts, savePosts, pidOf as feedPidOf, htmlToText } from '../lib/posts.js';
+import { fetchPostTags, uploadMedia, publishPost, updateMyPost } from '../lib/session.js';
 
 const route = useRoute();
 const router = useRouter();
 
 const MAX_IMG = 9;
-const TAGS = ['图文记录', '学习笔记', '随感'];
-const VIS = ['仅自己', '家人可见', '公开'];
+const TAGS = ['图文记录', '学习笔记', '随感'];   /* 分类接口失败时的回落显示 */
+const VIS = ['仅自己', '公开'];                  /* 两档口径（2026-11-12 定）：0 全部可见 / 1 仅自己 */
+const VIS_CODE = { '公开': 0, '仅自己': 1 };
+const tagOpts = ref(TAGS.slice());
+const tagMap = ref({});            /* 名字 → postTagId（来自 /user/post_tag/list） */
 
 let quill = null;
 let QuillCtor = null;        /* 动态 import 拿到的 Quill 构造器：大图预览删除、草稿清洗要用 */
@@ -39,8 +48,13 @@ const fileInput = ref(null);
 const title = ref('');
 const tag = ref('图文记录');
 const vis = ref('仅自己');
+const publishing = ref(false);    /* 发布中：按钮锁住，防图片上传期间重复点击 */
 const editingId = ref(null);      /* 非空 = 编辑已有记录（?edit=<pid>），发布变保存修改 */
+const editingServer = ref(false); /* true = 编辑的是服务端帖（保存走 /user/post/update） */
 const isEdit = computed(() => editingId.value != null);
+/* 进入编辑时的内容快照：点「保存修改」先跟它比，一字未改就不发请求 */
+let editBase = null;              /* { title, tag, vis, content, cover } */
+const EDIT_KEY = 'xj-edit-post';  /* 我的记录 → 编辑页的服务端帖交接键（sessionStorage） */
 const cards = ref([]);            /* 渲染用：{ pid, src, on, order } */
 const wc = ref(0);
 const imgwc = ref(0);
@@ -149,6 +163,21 @@ async function initQuill() {
   }, 20000);
 
   if ('demo' in route.query) seedDemo();
+
+  loadTags();   /* 分类来自后端（名字 → postTagId）；失败回落本地三分类 */
+}
+
+/* 记录分类：GET /user/post_tag/list。成功后替换候选；原选中的名字不在
+   新集合里就重置为第一个。失败保持本地 TAGS（发布时才报「类型没加载」） */
+async function loadTags() {
+  const r = await fetchPostTags();
+  if (!r.ok) return;
+  const names = r.list.map((t) => t.name);
+  const map = {};
+  r.list.forEach((t) => { map[t.name] = t.id; });
+  tagOpts.value = names;
+  tagMap.value = map;
+  if (names.indexOf(tag.value) < 0) tag.value = names[0];
 }
 
 function localizeToolbar() {
@@ -711,8 +740,50 @@ function restoreOrEdit() {
   restoreDraft();
 }
 
-/* ?edit=<pid>：把已有记录装进编辑器，发布变「保存修改」 */
+/* ?edit=<pid>：把已有记录装进编辑器，发布变「保存修改」
+   —— 服务端帖：MyPostsView 用 sessionStorage 交接快照（本地 xj-feed 里没有它）
+   —— 本地帖（离线/演示）：仍从 xj-feed 读，保存只写本地 */
 function loadForEdit(pid) {
+  if (route.query.server === '1') {
+    let snap = null;
+    try { snap = JSON.parse(sessionStorage.getItem(EDIT_KEY) || 'null'); } catch (e) {}
+    if (!snap || String(snap.id) !== String(pid)) {
+      showError('编辑数据丢了（可能刷新了页面）—— 回「我的记录」重新点编辑');
+      return;
+    }
+    editingId.value = String(snap.id);
+    editingServer.value = true;
+    title.value = snap.title || '';
+    const ops = parseDeltaOps(snap.delta);
+    if (quill) {
+      if (ops) quill.setContents({ ops }, 'silent');
+      else quill.root.innerHTML = snap.html || '';
+      lastSig = '';
+      refreshCards();
+      applyCardSel(snap.imgs);
+    } else if (fallbackEl.value) {
+      fallbackEl.value.value = (snap.html || '').replace(/<[^>]+>/g, '');
+    }
+    if (snap.tag) {
+      if (tagOpts.value.indexOf(snap.tag) < 0) tagOpts.value = tagOpts.value.concat(snap.tag);
+      tag.value = snap.tag;
+    }
+    if (VIS.indexOf(snap.vis) >= 0) vis.value = snap.vis;
+    /* 快照取「回填后编辑器的实际内容」，而不是原始数据 —— Quill 会规范化
+       delta/HTML（空 op 合并、属性重排），拿原文比会天天误判成「改过了」 */
+    editBase = {
+      title: (snap.title || '').trim(),
+      tag: snap.tag || '',
+      vis: snap.vis || '仅自己',
+      content: deltaSig(quill ? quill.getContents().ops : []),
+      /* cover 取「回填后卡片图的真实勾选」，不用快照里的 imgs：
+         历史数据的 cover 可能与正文图对不上，直接比会凭空多一次保存 */
+      cover: coverSig(cardItems.filter((it) => it.on).map((it) => it.src))
+    };
+    autosaveTip.value = '正在修改已发布的记录 —— 点「保存修改」才生效';
+    return;
+  }
+
   const list = loadPosts();
   const i = list.findIndex((p, k) => feedPidOf(p, k) === String(pid));
   if (i < 0) { showError('没有找到要编辑的记录，已按新发布打开'); return; }
@@ -727,9 +798,49 @@ function loadForEdit(pid) {
   } else if (fallbackEl.value) {
     fallbackEl.value.value = (p.html || '').replace(/<[^>]+>/g, '');
   }
-  if (TAGS.indexOf(p.tag) >= 0) tag.value = p.tag;
+  if (tagOpts.value.indexOf(p.tag) >= 0) tag.value = p.tag;
   if (VIS.indexOf(p.vis) >= 0) vis.value = p.vis;
+  editBase = {
+    title: (p.title || '').trim(),
+    tag: p.tag || '',
+    vis: p.vis || '仅自己',
+    content: quill ? quill.root.innerHTML : ((fallbackEl.value && fallbackEl.value.value) || ''),
+    cover: coverSig(cardItems.filter((it) => it.on).map((it) => it.src))
+  };
   autosaveTip.value = '正在修改已发布的记录 —— 不影响草稿箱';
+}
+
+/* ---------- 编辑对比：把内容归一成可比较的签名 ---------- */
+
+/* delta op 规范化：属性键排序、丢掉空 attributes，避免「只挪了光标/重建对象」
+   被误判成内容变化 */
+function normOps(ops) {
+  return (ops || []).map((op) => {
+    const o = {};
+    if (op.insert !== undefined) o.insert = op.insert;
+    if (op.retain !== undefined) o.retain = op.retain;
+    if (op.delete !== undefined) o.delete = op.delete;
+    if (op.attributes && Object.keys(op.attributes).length) {
+      const a = {};
+      Object.keys(op.attributes).sort().forEach((k) => { a[k] = op.attributes[k]; });
+      o.attributes = a;
+    }
+    return o;
+  });
+}
+function deltaSig(ops) { return JSON.stringify(normOps(ops)); }
+function coverSig(arr) { return (arr || []).slice().sort().join('\n'); }
+function parseDeltaOps(s) {
+  if (!s) return null;
+  try {
+    const d = JSON.parse(s);
+    const ops = Array.isArray(d) ? d : (d && Array.isArray(d.ops) ? d.ops : null);
+    return ops && ops.length ? ops : null;
+  } catch (e) { return null; }
+}
+/* 当前编辑器的内容签名（服务端比 delta，本地比渲染 HTML） */
+function contentSig(ops, html) {
+  return editingServer.value ? deltaSig(ops) : (html || '');
 }
 
 function restoreDraft() {
@@ -756,7 +867,7 @@ function restoreDraft() {
       if (bad.length) showError('恢复了草稿，其中 ' + bad.length + ' 张损坏的图已清除');
     }
     if (!quill && d.html && fallbackEl.value) fallbackEl.value.value = d.html.replace(/<[^>]+>/g, '');
-    if (d.tag && TAGS.indexOf(d.tag) >= 0) tag.value = d.tag;
+    if (d.tag && tagOpts.value.indexOf(d.tag) >= 0) tag.value = d.tag;
     if (d.vis && VIS.indexOf(d.vis) >= 0) vis.value = d.vis;
     lastSig = '';
     refreshCards();
@@ -770,24 +881,167 @@ function restoreDraft() {
   } catch (e) { /* 坏草稿直接忽略 */ }
 }
 
-function publish() {
+/* data: URL → File（给 /user/media/upload 用）。
+   非 base64 的 data URI（如 demo 塞的 svg）转换不了 → null，发布时报错提示 */
+function dataUrlToFile(data) {
+  const m = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(data || '');
+  if (!m) return null;
+  try {
+    const bin = atob(m[2]);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    const ext = (m[1].split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '') || 'png';
+    return new File([arr], 'img.' + ext, { type: m[1] });
+  } catch (e) { return null; }
+}
+
+/* 正文 data: 图逐张上传换 /media URL；任何一张失败就整单中止，
+   内容原封不动留在编辑器，报错后改一改可以直接重试 */
+async function uploadInline(ops) {
+  const srcMap = {};        /* dataUrl → /media url */
+  const raws = [];
+  ops.forEach((op) => {
+    if (op.insert && typeof op.insert === 'object' && typeof op.insert.image === 'string'
+        && /^data:/i.test(op.insert.image)) raws.push(op.insert.image);
+  });
+  for (let i = 0; i < raws.length; i++) {
+    const f = dataUrlToFile(raws[i]);
+    if (!f) return { srcMap, err: '第 ' + (i + 1) + ' 张图片格式读不出来，删掉后重试' };
+    const r = await uploadMedia(f);
+    if (!r.ok) return { srcMap, err: '图片上传失败：' + r.msg };
+    srcMap[raws[i]] = r.url;
+  }
+  return { srcMap, err: '' };
+}
+
+function patchImgOps(ops, srcMap) {
+  return ops.map((op) => {
+    if (op.insert && typeof op.insert === 'object' && typeof op.insert.image === 'string'
+        && srcMap[op.insert.image]) {
+      return Object.assign({}, op, { insert: { image: srcMap[op.insert.image] } });
+    }
+    return op;
+  });
+}
+
+/* 保存前对比：标题 / 类型 / 可见范围 / 正文 / 卡片图，全都没变就返回 false */
+function editDirty(html, chosen) {
+  if (!editBase) return true;
+  return !(title.value.trim() === editBase.title
+    && tag.value === editBase.tag
+    && vis.value === editBase.vis
+    && (html || '') === editBase.content
+    && coverSig(chosen) === editBase.cover);
+}
+function editDirtyByOps(ops, cover) {
+  if (!editBase) return true;
+  return !(title.value.trim() === editBase.title
+    && tag.value === editBase.tag
+    && vis.value === editBase.vis
+    && deltaSig(ops) === editBase.content
+    && coverSig(cover) === editBase.cover);
+}
+
+async function publish() {
+  if (publishing.value) return;
   const c = getContent();
   if (c.empty) { showError('写点什么再发布吧 —— 文字或图片都可以'); return; }
+  if (!quill) { showError('编辑器组件没加载成功，暂时只能存草稿，不能发布'); return; }
+  /* 后端校验口径：title 必填、plainText 非空、wordCount > 0 —— 都拦在前端 */
+  if (!title.value.trim()) { showError('给这条记录起个标题再发布'); return; }
+  const plain = htmlToText(c.html);
+  const wordCount = plain.replace(/\s/g, '').length;
+  if (!plain || wordCount <= 0) {
+    showError('图片记录也要配一句话 —— 写下当时的想法再发布'); return;
+  }
+  const tagId = tagMap.value[tag.value];
+  if (!tagId) { showError('记录类型还没加载好（分类接口没通），刷新页面再试'); return; }
 
   const chosen = cardItems.filter((it) => it.on).map((it) => it.src);
-  /* 总量预检：浏览器 localStorage 一般 5MB，正文 html 里也是同一批 base64，
-     超了发布必失败 —— 提前拦下来把话说明白 */
+
+  /* 本地帖（离线 / 演示）编辑：不碰接口，原位改 xj-feed */
+  if (editingId.value != null && !editingServer.value) {
+    if (editBase && !editDirty(c.html, chosen)) { showError('没有改动，不用保存'); return; }
+    updatePost(c, chosen);
+    return;
+  }
+
+  /* 本地 xj-feed 缓存仍存 base64 html（5MB 上限），总量预检维持 */
   const totalKB = Math.round(chosen.reduce((n, s) => n + (s || '').length, 0) / 1024);
   if (totalKB > 3200) {
     showError('图片整体约 ' + Math.round(totalKB / 1024 * 10) / 10 + ' MB，本地存不下 —— 少选几张再发布');
     return;
   }
 
-  if (editingId.value != null) { updatePost(c, chosen); return; }
+  const visCode = VIS_CODE[vis.value] != null ? VIS_CODE[vis.value] : 1;
+  publishing.value = true;
+  let publishErr = '';
+  let coverUrls = [];
+  try {
+    /* ① 上传正文新增图（已有的 /media 图跳过） */
+    const delta = quill.getContents();
+    const up = await uploadInline(delta.ops);
+    if (up.err) {
+      publishErr = up.err;
+    } else {
+      /* ② contentDelta：图片 op 的 src 换成 /media URL，整串 JSON 入库（唯一内容真源） */
+      const newOps = patchImgOps(delta.ops, up.srcMap);
+      const contentDelta = JSON.stringify({ ops: newOps });
 
+      /* ③ cover：勾选卡片图换成已上传 URL */
+      coverUrls = chosen
+        .map((s) => up.srcMap[s] || (/^\/?media\//i.test(s) ? s : ''))
+        .filter(Boolean);
+
+      if (editingServer.value) {
+        /* ④ 编辑服务端帖：一字未改就不发请求 —— 后端 update 是「只更新非 null 字段」，
+              而值没变时数据库返回受影响 0 行，会被误判成保存失败 */
+        if (editBase && !editDirtyByOps(newOps, coverUrls)) {
+          publishErr = '没有改动，不用保存';
+        } else {
+          const r = await updateMyPost({
+            id: Number(editingId.value),
+            postTagId: tagId,
+            title: title.value.trim(),
+            contentDelta,
+            plainText: plain,
+            wordCount,
+            /* cover 只在勾选真的变了才传：JSON 数组串，'[]' 表示清空
+               （传 null 后端当「不改」；没变就传 null，别去动历史数据的封面） */
+            cover: (!editBase || coverSig(coverUrls) !== editBase.cover)
+              ? JSON.stringify(coverUrls) : null,
+            visibility: visCode
+          });
+          if (!r.ok) publishErr = r.msg;
+        }
+      } else {
+        const r = await publishPost({
+          postTagId: tagId,
+          title: title.value.trim(),
+          contentDelta,
+          plainText: plain,
+          wordCount,
+          cover: coverUrls.length ? JSON.stringify(coverUrls) : null,
+          visibility: visCode
+        });
+        if (!r.ok) publishErr = r.msg;
+      }
+    }
+  } finally {
+    publishing.value = false;
+  }
+  if (publishErr) { showError(publishErr); return; }
+
+  /* ⑤ 编辑服务端帖：清掉交接快照，回我的记录（组件重挂会重新拉第一页） */
+  if (editingServer.value) {
+    try { sessionStorage.removeItem(EDIT_KEY); } catch (e) {}
+    router.push({ name: 'myposts' });
+    return;
+  }
+
+  /* ⑥ 本地缓存同步一份（首页渲染用；正式版换列表接口拉取） */
   let posts = [];
   try { posts = JSON.parse(localStorage.getItem('xj-feed') || '[]'); } catch (e) {}
-
   try {
     const s = JSON.parse(localStorage.getItem('xj-session') || 'null') || {};
     posts.unshift({
@@ -798,9 +1052,9 @@ function publish() {
       tag: tag.value,
       title: title.value.trim(),
       html: c.html,
-      imgs: chosen,
-      cover: chosen[0] || null,
-      noCardImgs: chosen.length === 0,
+      imgs: chosen.length ? coverUrls : [],
+      cover: coverUrls[0] || null,
+      noCardImgs: coverUrls.length === 0,
       vis: vis.value,
       likes: 0,
       cmts: []
@@ -809,9 +1063,9 @@ function publish() {
     localStorage.removeItem('xj-draft');
     router.push({ name: 'home' });
   } catch (e) {
-    showError(e && (e.name === 'QuotaExceededError' || e.code === 22)
-      ? '图片太多，浏览器本地存不下 —— 少放几张或换小图再发布'
-      : '发布失败，请重试');
+    /* 后端已发布成功，只有本地缓存写失败：照样走，缓存下次由列表接口纠正 */
+    localStorage.removeItem('xj-draft');
+    router.push({ name: 'home' });
   }
 }
 
@@ -894,7 +1148,7 @@ onBeforeUnmount(() => {
     <section class="section reveal" style="margin-top:18px">
       <div class="editor-card">
         <input ref="titleEl" v-model="title" class="editor-title" type="text"
-               placeholder="给这条记录起个标题（可不填）" maxlength="60" @input="scheduleDraft">
+               placeholder="给这条记录起个标题" maxlength="60" @input="scheduleDraft">
         <div ref="host" v-show="!noQuill"></div>
         <textarea v-if="noQuill" ref="fallbackEl" class="editor-fallback"
                   placeholder="编辑器组件加载失败（可能离线），先用简单文本框记录……"></textarea>
@@ -984,8 +1238,8 @@ onBeforeUnmount(() => {
       <div class="side-card reveal">
         <p class="side-title">记录类型</p>
         <div class="tag-opts">
-          <button v-for="t in TAGS" :key="t" class="tag-opt" :class="{ active: tag === t }"
-                  type="button" @click="tag = t">{{ t }}</button>
+        <button v-for="t in tagOpts" :key="t" class="tag-opt" :class="{ active: tag === t }"
+                type="button" @click="tag = t">{{ t }}</button>
         </div>
       </div>
 
@@ -1016,7 +1270,7 @@ onBeforeUnmount(() => {
                   type="button" @click="vis = v">{{ v }}</button>
         </div>
         <p class="row-meta" style="margin-top:12px">
-          默认仅自己可见；改成「家人可见」后，家长端能看到这条记录。
+          默认仅自己可见；改成「公开」后，所有人都能看到这条记录。
         </p>
       </div>
 
@@ -1028,8 +1282,9 @@ onBeforeUnmount(() => {
           </svg>
           <span>{{ errMsg }}</span>
         </div>
-        <button class="btn-brand full" type="button" style="width:100%" @click="publish">
-          {{ isEdit ? '保存修改' : '发布到首页' }}
+        <button class="btn-brand full" type="button" style="width:100%"
+                :disabled="publishing" @click="publish">
+          {{ publishing ? '发布中…' : (isEdit ? '保存修改' : '发布到首页') }}
         </button>
         <button v-if="!isEdit" class="btn-ghost full" type="button" style="margin-top:10px" @click="onSaveDraft">{{ draftBtnText }}</button>
         <p class="row-meta" style="margin-top:10px;text-align:center">{{ autosaveTip }}</p>

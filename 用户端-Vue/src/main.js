@@ -21,8 +21,12 @@ import { createApp } from 'vue';
 import App from './App.vue';
 import router from './router/index.js';
 import { initTheme } from './lib/theme.js';
+import { installAuthGuard } from './lib/session.js';
 
 document.documentElement.classList.add('js-on');
 initTheme();
+
+/* 401 → 作废本地登录态（后端重启会清空内存会话，旧 Cookie 一律 401） */
+installAuthGuard();
 
 createApp(App).use(router).mount('#app');

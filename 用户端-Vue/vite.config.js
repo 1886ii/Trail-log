@@ -15,7 +15,14 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     port: 5178,
-    strictPort: true
+    strictPort: true,
+    /* 开发期 5178 ↔ 后端 9797 不同源，用代理把请求转过去：
+       浏览器视角始终同源，Cookie / SameSite 按正式部署（单端口）的行为走，
+       上线后把 dist 塞进 Spring Boot 的 static/ 时这段直接删掉即可 */
+    proxy: {
+      '/user':  { target: 'http://127.0.0.1:9797', changeOrigin: true },
+      '/media': { target: 'http://127.0.0.1:9797', changeOrigin: true }
+    }
   },
 
   build: {

@@ -4,8 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#F5F6F8">
+<link rel="icon" type="image/x-icon" href="favicon.ico">
 <title>题库与出题 · 学迹管理端</title>
-<link rel="stylesheet" href="style.css?v=20261021c">
+<link rel="stylesheet" href="style.css?v=20261114c">
 </head>
 <body data-page="qbank" data-title="题库与出题" data-sub="九门科目 × 三个年级 · 四类模板覆盖全学科，AI 出题自动预筛">
 
@@ -22,10 +23,11 @@
             <input class="inp inp-sm" id="kw" placeholder="搜知识点 / 题干" style="width:160px">
             <button class="btn btn-primary btn-sm" id="ai-gen">AI 出题</button>
             <button class="btn btn-sm" id="manual">手动录入</button>
+            <button class="btn btn-sm" id="kp-add">＋ 知识点</button>
           </span>
         </div>
 
-        <!-- 筛选条：九门科目 × 三个年级 × 状态 -->
+        <!-- 筛选条：九门科目 × 年级(0+24 编码，同词书) × 题型(problem_type_id) × 知识点(knowledge_tag_id) × 状态 -->
         <div class="fbar">
           <div class="fbar-row">
             <span class="fbar-lb">科目</span>
@@ -33,7 +35,13 @@
           </div>
           <div class="fbar-row">
             <span class="fbar-lb">年级</span>
-            <div class="seg wrap" id="f-grade"></div>
+            <select class="sel" id="f-grade" style="width:150px"></select>
+            <span class="fbar-lb" style="margin-left:16px">题型</span>
+            <div class="seg wrap" id="f-type"></div>
+          </div>
+          <div class="fbar-row">
+            <span class="fbar-lb">知识点</span>
+            <select class="sel" id="f-kp" style="width:220px"></select>
             <span class="fbar-lb" style="margin-left:16px">状态</span>
             <div class="seg wrap" id="f-status">
               <button class="on" data-val="all">全部状态</button>
@@ -48,8 +56,8 @@
           <table class="tbl">
             <thead>
               <tr>
-                <th>题目</th><th>科目 / 年级</th><th>模板</th><th>难度</th>
-                <th>状态 / 置信</th><th class="num">使用</th><th class="num">正确率</th><th style="text-align:right">操作</th>
+                <th>题目</th><th>科目 / 年级</th><th>题型</th><th>知识点</th><th>难度 / 分值</th>
+                <th>状态</th><th style="text-align:right">操作</th>
               </tr>
             </thead>
             <tbody id="rows"></tbody>
@@ -57,11 +65,15 @@
         </div>
 
         <p class="hint">
-          模板口径（<code>题目模板精简版 v1</code>）：<b>T1 选择</b> · <b>T2 填空</b> · <b>T3 简答</b> · <b>T4 材料/阅读题组</b>，
-          T5 写作题在作文模块单独做。每道题都标了<b>年级</b>，筛选与出题都按「科目 + 年级」定位；
-          AI 出题后：置信 ≥ <span id="th"></span> 的直接入库（可抽查），低于阈值的进入「审核队列」等你过一眼；被举报 ≥ 3 次的自动下架。
+          字段口径（对齐 <code>problem</code> 表）：<b>题型 = problem_type_id</b>（1 选择 / 2 填空 / 3 简答 / 4 材料题组，即 T1~T4）、
+          <b>知识点 = knowledge_tag_id</b>（原型期用题上自由文本演示，正式版接知识点标签表）、
+          <b>年级 = grade int</b>（0 不限 / 1 一年级上册 … 24 高三下册，全系统与词书同一编码）。
+          筛选与出题按「科目 + 年级 + 题型 / 知识点」定位；AI 出题后：置信 ≥ <span id="th"></span> 的直接入库（可抽查），
+          低于阈值的进入「审核队列」等你过一眼；被举报 ≥ 3 次的自动下架。
         </p>
         <p class="hint">
+          列口径对齐 problem 表：<b>难度（0 简单 / 1 中等 / 2 难）· 分值 · 状态</b>；
+          使用量 / 正确率库表暂无字段，不展示（等答题记录累积后由统计接口回填再上列）。
           <b>配图</b>：需要图（几何图 / 装置图 / 图表 / 文言文图片）的题，在题干下方点「添加图片」选文件，或截图后直接 <b>Ctrl + V</b> 粘贴；
           每个题干 / 材料 / 子题各最多 3 张，点缩略图可看大图、右上角 × 删除。原型期图片压到最长边 1280 存在本机
           <span id="img-stat"></span>；正式版改为上传服务返回图片地址，学生端答题时同位置展示。
@@ -72,19 +84,38 @@
   </div>
 </div>
 
-<script src="demo.js?v=20261021c"></script>
-<script src="admin.js?v=20261021c"></script>
+<script src="demo.js?v=20261114c"></script>
+<script src="admin.js?v=20261114c"></script>
 <script>
 (function () {
   var E = ADMIN.esc, I = ADMIN.icon;
-  var fSubj = '全部', fGrade = '全部', fStatus = 'all', kw = '';
+  /* 换行展示：textarea 里录的 \n 存储没问题，但 HTML 会折叠成空格 → 展示时转 <br> */
+  var nlBr = function (s) { return String(s == null ? '' : s).replace(/\n/g, '<br>'); };
+  var fSubj = '全部', fGrade = '全部', fType = '全部', fKp = '全部', fStatus = 'all', kw = '';
   var TYPE = { T1: '选择题', T2: '填空题', T3: '简答题', T4: '材料题组' };
   /* T4 子题可用的三种题型 */
   var SUBQ_TYPE = { choice: '选择题', fill: '填空题', short: '简答题' };
   var SUBQ_DEF  = { choice: 3, fill: 4, short: 6 };
   /* 九门科目（三主科 + 六门 P5 科目，均可在题库里出题） */
   var SUBJECTS = ['数学', '语文', '英语', '物理', '化学', '生物', '历史', '道德与法治', '地理'];
-  var GRADES   = ['初一', '初二', '初三'];
+  /* 年级统一 0+24 编码（problem.grade / 词书同口径）：0 不限，1 一年级上册 … 24 高三下册 */
+  var GRADE_NAMES = ['一年级', '二年级', '三年级', '四年级', '五年级', '六年级',
+                     '七年级', '八年级', '九年级', '高一', '高二', '高三'];
+  var GRADE_OPTS = [[0, '不限']];
+  GRADE_NAMES.forEach(function (n, i) {
+    GRADE_OPTS.push([i * 2 + 1, n + '上册'], [i * 2 + 2, n + '下册']);
+  });
+  var GRADE_TXT = {};
+  GRADE_OPTS.forEach(function (g) { GRADE_TXT[g[0]] = g[1]; });
+  /* 老 seed 年级是「初一/初二/初三」学段文本 → 映射到该学段起始上册（幂等迁移一次写回） */
+  var G_OLD = { '初一': 13, '初二': 15, '初三': 17 };
+  (function migrateGrade() {
+    var lb = DB.get('qbank', []), dirty = false;
+    lb.forEach(function (q) {
+      if (typeof q.grade === 'string') { q.grade = G_OLD[q.grade] != null ? G_OLD[q.grade] : 0; dirty = true; }
+    });
+    if (dirty) DB.set('qbank', lb);
+  })();
   /* 科目色组：语数英 / 物化生 / 史道地 */
   function subjCls(s) {
     if (s === '数学' || s === '语文' || s === '英语') return 'sj-a';
@@ -93,56 +124,337 @@
   }
   document.getElementById('th').textContent = DB.get('settings', {}).autoPass;
 
-  var all = function () { return DB.get('qbank', []); };
+  /* 后端连通且成功拉过一次列表 → 题目区只显示后端题（sid 行），
+     本地原型 / 种子数据（无 sid）不混入；后端不通或列表尚未拉到时回落显示本地集合。 */
+  var SRV_SYNCED = false;
+  var all = function () {
+    var lib = DB.get('qbank', []);
+    if (SRV.ok && SRV_SYNCED) lib = lib.filter(function (q) { return q.sid != null; });
+    return lib;
+  };
+
+  /* ---------- 服务端元数据：学科 / 题型 / 知识点 ----------
+     GET /admin/subject/list                → [{id, subjectName}]
+     GET /admin/problem/problem_types       → [{id, typeName}]
+     GET /admin/problem/knowledge_tags?subjectId= → [{id, tagName, subjectId}]（subjectId 可选）
+     学科拉通才置 SRV.ok（筛选按钮换后端清单）；知识点跟随所选学科联动拉取，
+     失败 / 未连通回落本地 kp 文本聚合。筛选值仍存文本（subjectName/tagName/T 码），
+     与本地 q.subject/q.kp/q.type 直接可比；id 只用于发请求。 */
+  var SRV = { ok: false, subjects: [], types: [], note: '' };
+  var SRV_KP = [];   /* 当前学科的标签清单 [{id, tagName, subjectId}] */
+  var SRV_KP_SID = null;   /* SRV_KP 对应的学科 id（null = 未选学科的全量清单） */
+
+  function srvSubjects() { return ADMIN.api('/admin/subject/list'); }
+  function srvTypes()    { return ADMIN.api('/admin/problem/problem_types'); }
+  function srvKpTags(subjectId) {
+    return ADMIN.api('/admin/problem/knowledge_tags' + (subjectId != null ? '?subjectId=' + subjectId : ''));
+  }
+  /* 新增知识点标签：POST /admin/problem/add_knowledge_tag {subjectId, tagName} → {id, tagName, subjectId}
+     后端暂未暴露该接口（Mapper.insert 已有），接口名以实际 Controller 为准 */
+  function srvKpAdd(subjectId, tagName) {
+    return ADMIN.api('/admin/problem/add_knowledge_tag', {
+      method: 'POST', body: JSON.stringify({ subjectId: subjectId, tagName: tagName })
+    });
+  }
+  /* 新增 / 修改题目：photo / options / scorePoints 均为 String（前端 JSON.stringify）；T4 子题内嵌 subProblemDTOS 数组 */
+  function srvProblemAdd(p) {
+    return ADMIN.api('/admin/problem/add_problem', { method: 'POST', body: JSON.stringify(p) });
+  }
+  /* 修改题目：POST /admin/problem/update_problem（ProblemUpdateDTO = ProblemAddDTO + id）
+     T4 修改 = 整组替换：后端删旧子题 → 插新子题 → 更新父题，前端只管发全量 */
+  function srvProblemUpdate(p) {
+    return ADMIN.api('/admin/problem/update_problem', { method: 'POST', body: JSON.stringify(p) });
+  }
+
+  function loadSrvMeta() {
+    return Promise.all([
+      srvSubjects().catch(function (e) { SRV.note = (e && e.message) || 'subject 接口失败'; return null; }),
+      srvTypes().catch(function () { return null; })
+    ]).then(function (rs) {
+      if (rs[0] && rs[0].length) { SRV.subjects = rs[0]; SRV.ok = true; }
+      if (rs[1] && rs[1].length) SRV.types = rs[1];
+      render();
+      var kp = loadKpTags();
+      /* 元数据就绪后拉一次题目列表（后续由筛选变化防抖触发） */
+      queueProblemsLoad();
+      return kp;
+    });
+  }
+
+  /* 学科切换 / 首次加载时拉知识点；fKp 若不在新清单里则重置回全部 */
+  function loadKpTags() {
+    if (!SRV.ok) { SRV_KP = []; return Promise.resolve(); }
+    var cur = SRV.subjects.filter(function (s) { return s.subjectName === fSubj; })[0];
+    return srvKpTags(cur ? cur.id : null).then(function (tags) {
+      SRV_KP = tags || [];
+      SRV_KP_SID = cur ? cur.id : null;
+      if (fKp !== '全部' && !SRV_KP.some(function (t) { return t.tagName === fKp; })) fKp = '全部';
+      render();
+    }).catch(function () { SRV_KP = []; SRV_KP_SID = null; render(); });
+  }
+
+  /* ---------- 题目列表：POST /admin/problem/list（筛选变化防抖拉取，合并进本地集合） ----------
+     参数只发变过值的：subjectId/grade/problemTypeId/knowledgeTagId/keyword，全可选；分页固定 1×200。
+     合并幂等：VO.id 存 item.sid（'S<id>' 本地 id='Q-S<id>'），只增改不删——本地演示题不受影响。
+     VO 不回 problemTypeId，用 problemTypeName 反查 SRV.types 拿 id 映射 T 码。 */
+  /* ---------- 题型 id 不在前端维护，一律以后端 problem_type 表为准 ----------
+     problem_types 拉回 [{id, typeName}] 后，按 typeName 关键词归到本地渲染模板 T1–T4
+     （本地模板只认 T 码：T1 选择 / T2 填空 / T3 简答 / T4 材料题组）。
+     发请求（list 筛选 / add / update / 子题）带的 problemTypeId 全部从查回来的清单取；
+     关键词没匹配上的题型（后端将来新增）不进筛选/表单，避免映射错乱。 */
+  var TYPE_KW = [
+    ['T1', /选/],
+    ['T2', /填/],
+    ['T3', /简|解|问/],
+    ['T4', /材料|综合|阅读/]
+  ];
+  function srvTypeOf(typeName) {                    /* typeName → 模板 T 码（未匹配 null） */
+    for (var i = 0; i < TYPE_KW.length; i++) {
+      if (TYPE_KW[i][1].test(typeName)) return TYPE_KW[i][0];
+    }
+    return null;
+  }
+  function srvTypeId(tc) {                          /* 模板 T 码 → 后端 problem_type_id（未匹配 null） */
+    var ts = SRV.types || [];
+    for (var i = 0; i < ts.length; i++) {
+      if (srvTypeOf(ts[i].typeName) === tc) return ts[i].id;
+    }
+    return null;
+  }
+  /* 展示码 = 'T' + 后端题型 id（简答题 id=4 → 显示 T4 简答题），跟库走不再假设语义序；
+     T1–T4 只作内部「渲染模板」代号（四类表单/预览布局），与展示码解耦。 */
+  function srvCodeOf(t) { return 'T' + t.id; }
+  function kindOf(code) {                           /* 展示码 → 渲染模板（T1-T4；离线模式码即模板） */
+    var ts = SRV.types || [];
+    for (var i = 0; i < ts.length; i++) {
+      if (srvCodeOf(ts[i]) === code) return srvTypeOf(ts[i].typeName) || code;
+    }
+    return code;
+  }
+  function typeIdOf(code) {                         /* 展示码 → problem_type_id（发请求用） */
+    var ts = SRV.types || [];
+    for (var i = 0; i < ts.length; i++) {
+      if (srvCodeOf(ts[i]) === code) return ts[i].id;
+    }
+    return srvTypeId(code);                         /* 兜底：离线码按关键词找（无 types → null） */
+  }
+
+  var PL_TIMER = null;
+  /* ---------- 选择题选项解析（T1 与 T4 子题共用） ----------
+     行首 √ 或 * 标记该行为正确答案：最多标一个（标多个返回 ansIdx=-2 供调用方报错）；
+     一个都没标 → 默认第一行为答案（兼容旧数据/AI 出题文本）。返回清洗后的选项数组。 */
+  function parseMarkedOpts(raw) {
+    var ansIdx = -1, options = [];                       /* -1=还没见到标记，-2=见到第二个（报错哨兵） */
+    linesOf(raw).forEach(function (r) {
+      var m = r.match(/^\s*(?:√|\*)\s*(.*)$/);
+      if (m) {
+        ansIdx = (ansIdx === -1) ? options.length : -2;  /* 第二次见到标记 → 哨兵；不能再用 >=0 判断（-2 也是负数） */
+        options.push(m[1]);
+      } else options.push(r);
+    });
+    if (ansIdx === -1) ansIdx = 0;                       /* 一个都没标：默认第一行 */
+    return { options: options, ansIdx: ansIdx };
+  }
+  /* 选项标号：A–Z，超过 26 个 A1 兜底（旧写法 'ABCD'[i] 第 5 个起越界出 undefined） */
+  function optLetter(i) { return i < 26 ? String.fromCharCode(65 + i) : 'A' + (i - 26); }
+  /* 编辑回填：按答案字母在对应行前补 √ */
+  function markOpts(options, answer) {
+    var ai = 0;
+    (options || []).forEach(function (o, i) { if (optLetter(i) === answer) ai = i; });
+    return (options || []).map(function (o, i) { return (i === ai ? '√ ' : '') + o; }).join('\n');
+  }
+  function srvProblemList(p) {
+    return ADMIN.api('/admin/problem/list', { method: 'POST', body: JSON.stringify(p) });
+  }
+  function queueProblemsLoad() {
+    if (!SRV.ok) return;
+    if (PL_TIMER) clearTimeout(PL_TIMER);
+    PL_TIMER = setTimeout(problemsLoad, 350);
+  }
+  function problemsLoad() {
+    PL_TIMER = null;
+    var p = { pageNum: 1, pageSize: 200 };
+    if (fSubj !== '全部') {
+      var s = SRV.subjects.filter(function (x) { return x.subjectName === fSubj; })[0];
+      if (s) p.subjectId = s.id;
+    }
+    if (fGrade !== '全部') p.grade = fGrade;
+    if (fType !== '全部') {
+      var tid = typeIdOf(fType);                    /* 展示码 → problem_type_id，查后端清单 */
+      if (tid != null) p.problemTypeId = tid;
+    }
+    if (fKp !== '全部' && SRV_KP.length) {
+      var k = SRV_KP.filter(function (t) { return t.tagName === fKp; })[0];
+      if (k) p.knowledgeTagId = k.id;
+    }
+    if (kw) p.keyword = kw;
+    srvProblemList(p).then(function (list) {
+      SRV_SYNCED = true;                               /* 第一次成功拉取后，列表切到「仅后端题」模式 */
+      srvProblemMerge(list || []);
+      srvProblemReap(list || [], p);
+      render();
+    }).catch(function () { /* 拉取失败静默：本地集合照常渲染 */ });
+  }
+  /* 删除对账：后端删除无推送，靠查询结果反推。本次请求「范围内」的既有 sid 行没被带回来
+     = 后端已删 → 本地演示存储一并删（否则后端清了库，页面还渲染合并残留）。
+     只判范围内：带筛选的查询只回子集，范围外（不含 keyword / 筛值不同）的行不能判删。
+     分页保护：满一页（=pageSize）说明可能还有第 2 页，本轮不对账。 */
+  function srvProblemReap(list, req) {
+    if (list.length >= req.pageSize) return;
+    var ids = {};
+    list.forEach(function (v) { ids[String(v.id)] = 1; });
+    var lib = DB.get('qbank', []);
+    var out = lib.filter(function (q) {
+      if (q.sid == null || ids[q.sid]) return true;          /* 纯本地行不动；后端还在的留下 */
+      if (req.subjectId != null && q.subject !== fSubj) return true;
+      if (req.grade != null && q.grade !== req.grade) return true;
+      if (req.problemTypeId != null && q.type !== fType) return true;
+      if (req.knowledgeTagId != null && q.kp !== fKp) return true;
+      if (req.keyword && (q.kp + q.stem).replace(/<[^>]+>/g, '').indexOf(kw) < 0) return true;
+      return false;                                          /* 范围内但后端没回 → 已删 */
+    });
+    if (out.length !== lib.length) DB.set('qbank', out);
+  }
+  function srvProblemMerge(list) {
+    var DIFF_TXT = { 0: '易', 1: '中', 2: '难' };
+    var lib = DB.get('qbank', []);
+    var dirty = false;
+    list.forEach(function (v) {
+      var sid = String(v.id);
+      var q = lib.filter(function (x) { return x.sid === sid; })[0];
+      if (!q) {
+        q = { id: 'Q-S' + v.id, sid: sid, source: '后端', conf: 1, star: 2, at: Date.now() };
+        lib.unshift(q); dirty = true;
+      }
+      if (v.subjectName) { q.subject = v.subjectName; dirty = true; }
+      if (typeof v.grade === 'number') { q.grade = v.grade; dirty = true; }
+      if (v.problemTypeId != null) { q.type = srvCodeOf({ id: v.problemTypeId }); dirty = true; }   /* 展示码 T+后端id */
+      else if (v.problemTypeName != null) {                /* VO 缺 id 兜底：按名字关键词找回 id 再编展示码 */
+        var tid2 = srvTypeId(srvTypeOf(v.problemTypeName));
+        if (tid2 != null) { q.type = srvCodeOf({ id: tid2 }); dirty = true; }
+      }
+      if (v.problemTypeName != null) { q.tname = v.problemTypeName; dirty = true; }                 /* 展示名跟库走 */
+      if (v.knowledgeTagName) { q.kp = v.knowledgeTagName; dirty = true; }
+      if (DIFF_TXT[v.difficultyLevel] != null) { q.difficulty = DIFF_TXT[v.difficultyLevel]; dirty = true; }
+      if (v.score != null) { q.score = v.score; dirty = true; }
+      if (v.problem) { q.stem = v.problem; dirty = true; }
+      try { if (v.options) { q.options = JSON.parse(v.options); dirty = true; } } catch (e) {}
+      try { if (v.photo) { var im = JSON.parse(v.photo); if (im && im.length) { q.stemImgs = im; dirty = true; } } } catch (e) {}
+      if (v.answer) { q.answer = v.answer; dirty = true; }
+      if (v.analysis) { q.expl = v.analysis; dirty = true; }
+      try { if (v.subProblemIds) q.subIds = JSON.parse(v.subProblemIds); } catch (e) {}
+      /* T4 子题：list 直接带回 subProblems（后端二段批量查组装），归一成本地预览格式
+         {type choice/fill/short, stem, score, options[], blanks[], points[], imgs[], answer} */
+      if (v.subProblems && v.subProblems.length) {
+        var SB = { 1: 'choice', 2: 'fill', 3: 'short' };
+        q.subs = v.subProblems.map(function (s) {
+          var o = { type: SB[s.problemTypeId] || 'short', stem: s.problem || '', score: s.score || 0 };
+          try { if (s.options) { var os = JSON.parse(s.options); if (os && os.length) o.options = os; } } catch (e) {}
+          try { if (s.photo) { var im = JSON.parse(s.photo); if (im && im.length) o.imgs = im; } } catch (e) {}
+          if (s.answer) o.answer = s.answer;
+          if (o.type === 'fill' && s.answer) o.blanks = s.answer.split(' / ');
+          if (s.analysis) o.expl = s.analysis;                    /* 子题独立解析 */
+          try { if (s.scorePoints) { var ps = JSON.parse(s.scorePoints); if (ps && ps.length) o.points = ps; } } catch (e) {}
+          return o;
+        });
+        dirty = true;
+      }
+      if (v.createTime) { var ts = Date.parse(v.createTime); if (ts) q.at = ts; }
+      q.status = 'approved';      /* 后端无审核字段，后端题恒已入库 */
+    });
+    if (dirty) DB.set('qbank', lib);
+  }
 
   /* 先按「除自身外的其它条件」统计，让计数反映真实可选数量 */
+  function match(q, exceptKey) {
+    if (kw && (q.kp + q.stem).replace(/<[^>]+>/g, '').indexOf(kw) < 0) return false;
+    if (exceptKey !== 'subject' && fSubj !== '全部' && q.subject !== fSubj) return false;
+    if (exceptKey !== 'grade'   && fGrade !== '全部' && q.grade !== fGrade) return false;
+    if (exceptKey !== 'type'    && fType  !== '全部' && q.type  !== fType) return false;
+    if (exceptKey !== 'kp'      && fKp    !== '全部' && q.kp    !== fKp) return false;
+    if (exceptKey !== 'status'  && fStatus !== 'all' && q.status !== fStatus) return false;
+    return true;
+  }
   function countBy(key) {
     var out = {};
     all().forEach(function (q) {
-      if (kw && (q.kp + q.stem).replace(/<[^>]+>/g, '').indexOf(kw) < 0) return;
-      if (key !== 'subject' && fSubj !== '全部' && q.subject !== fSubj) return;
-      if (key !== 'grade'   && fGrade !== '全部' && q.grade !== fGrade) return;
-      if (key !== 'status'  && fStatus !== 'all' && q.status !== fStatus) return;
+      if (!match(q, key)) return;
       var v = q[key];
       out[v] = (out[v] || 0) + 1;
     });
     return out;
   }
 
-  /* ---------- 生成筛选按钮（带数量） ---------- */
+  /* 其余条件固定时、有多少题过得了当前搜索（各下拉 / 按钮组的「全部」计数用） */
+  function countRest(exceptKey) {
+    var n = 0;
+    all().forEach(function (q) { if (match(q, exceptKey)) n++; });
+    return n;
+  }
+
+  /* ---------- 生成筛选控件（带数量） ---------- */
   function buildFilters() {
-    var cs = countBy('subject'), cg = countBy('grade');
-    var total = 0;
-    all().forEach(function (q) {
-      if ((fGrade === '全部' || q.grade === fGrade) && (fStatus === 'all' || q.status === fStatus) &&
-          (!kw || (q.kp + q.stem).replace(/<[^>]+>/g, '').indexOf(kw) >= 0)) total++;
-    });
-    var html = '<button data-val="全部" class="' + (fSubj === '全部' ? 'on' : '') + '">全部<i>' + total + '</i></button>';
-    SUBJECTS.forEach(function (s) {
+    var cs = countBy('subject'), cg = countBy('grade'), ct = countBy('type'), ck = countBy('kp');
+    /* 学科：后端 subject/list 连通用后端清单（含后端新增科），否则回落本地九科 */
+    var subjList = SRV.ok ? SRV.subjects.map(function (s) { return s.subjectName; }) : SUBJECTS;
+    var html = '<button data-val="全部" class="' + (fSubj === '全部' ? 'on' : '') + '">全部<i>' + countRest('subject') + '</i></button>';
+    subjList.forEach(function (s) {
       var n = cs[s] || 0;
-      html += '<button data-val="' + s + '"' + (fSubj === s ? ' class="on"' : '') +
+      html += '<button data-val="' + E(s) + '"' + (fSubj === s ? ' class="on"' : '') +
         (n ? '' : ' style="opacity:.45"') + '>' + E(s) + '<i>' + n + '</i></button>';
     });
     document.getElementById('f-subj').innerHTML = html;
 
-    var gTot = 0;
-    all().forEach(function (q) {
-      if ((fSubj === '全部' || q.subject === fSubj) && (fStatus === 'all' || q.status === fStatus) &&
-          (!kw || (q.kp + q.stem).replace(/<[^>]+>/g, '').indexOf(kw) >= 0)) gTot++;
+    /* 年级（problem.grade int，0+24 编码）与知识点（knowledge_tag_id，原型用 kp 文本聚合）：档位多，用下拉 */
+    var ghtml = '<option value="全部">全部年级（' + countRest('grade') + '）</option>';
+    GRADE_OPTS.forEach(function (g) {
+      var n = cg[g[0]] || 0;
+      ghtml += '<option value="' + g[0] + '"' + (n ? '' : ' disabled') + '>' + E(g[1]) + '（' + n + '）</option>';
     });
-    var ghtml = '<button data-val="全部" class="' + (fGrade === '全部' ? 'on' : '') + '">全部<i>' + gTot + '</i></button>';
-    GRADES.forEach(function (g) {
-      var n = cg[g] || 0;
-      ghtml += '<button data-val="' + g + '"' + (fGrade === g ? ' class="on"' : '') +
-        (n ? '' : ' style="opacity:.45"') + '>' + E(g) + '<i>' + n + '</i></button>';
-    });
-    document.getElementById('f-grade').innerHTML = ghtml;
+    var gSel = document.getElementById('f-grade');
+    gSel.innerHTML = ghtml;
+    if (fGrade !== '全部') gSel.value = String(fGrade);
+
+    /* 知识点：后端 knowledge_tags（随所选学科联动）优先；未连通 / 该科无标签 → 回落 kp 文本聚合 */
+    var khtml = '<option value="全部">全部知识点（' + countRest('kp') + '）</option>';
+    if (SRV_KP.length) {
+      SRV_KP.forEach(function (t) {
+        var n = ck[t.tagName] || 0;
+        khtml += '<option value="' + E(t.tagName) + '"' + (fKp === t.tagName ? ' selected' : '') + '>' +
+          E(t.tagName) + '（' + n + '）</option>';
+      });
+    } else {
+      Object.keys(ck).sort().forEach(function (k) {
+        khtml += '<option value="' + E(k) + '"' + (fKp === k ? ' selected' : '') + '>' + E(k) + '（' + ck[k] + '）</option>';
+      });
+    }
+    document.getElementById('f-kp').innerHTML = khtml;
+
+    /* 题型筛选：后端连通 → 按后端 id 升序，展示码 = T+后端id + 库里名字；否则回落 T1-T4 */
+    var thtml = '<button data-val="全部" class="' + (fType === '全部' ? 'on' : '') + '">全部<i>' + countRest('type') + '</i></button>';
+    if (SRV.types.length) {
+      SRV.types.slice().sort(function (a, b) { return a.id - b.id; }).forEach(function (t) {
+        if (!srvTypeOf(t.typeName)) return;              /* 关键词匹配不上渲染模板 → 不进筛选 */
+        var code = srvCodeOf(t), n = ct[code] || 0;
+        thtml += '<button data-val="' + E(code) + '"' + (fType === code ? ' class="on"' : '') +
+          (n ? '' : ' style="opacity:.45"') + '>' + E(code) + ' ' + E(t.typeName) + '<i>' + n + '</i></button>';
+      });
+    } else {
+      Object.keys(TYPE).forEach(function (t) {
+        var n = ct[t] || 0;
+        thtml += '<button data-val="' + t + '"' + (fType === t ? ' class="on"' : '') +
+          (n ? '' : ' style="opacity:.45"') + '>' + t + ' ' + E(TYPE[t]) + '<i>' + n + '</i></button>';
+      });
+    }
+    document.getElementById('f-type').innerHTML = thtml;
   }
 
   function list() {
     return all().filter(function (q) {
       if (fSubj !== '全部' && q.subject !== fSubj) return false;
       if (fGrade !== '全部' && q.grade !== fGrade) return false;
+      if (fType !== '全部' && q.type !== fType) return false;
+      if (fKp !== '全部' && q.kp !== fKp) return false;
       if (fStatus !== 'all' && q.status !== fStatus) return false;
       if (kw && (q.kp + q.stem).replace(/<[^>]+>/g, '').indexOf(kw) < 0) return false;
       return true;
@@ -150,12 +462,11 @@
   }
 
   function statusCell(q) {
+    /* 库表只有 state，AI 置信不入列：状态 chip + 副行给来源（AI 题附置信） */
     if (q.status === 'approved') return '<span class="chip ok">已入库</span>' +
-      '<div class="conf" style="margin-top:5px"><div class="bar"><i class="ok" style="--w:' + Math.round(q.conf * 100) + '%"></i></div>' +
-      '<span class="conf-val">' + q.conf.toFixed(2) + '</span></div>';
+      '<div class="t-sub">' + (q.source === 'AI' ? 'AI · 置信 ' + q.conf.toFixed(2) : E(q.by || '手动')) + '</div>';
     if (q.status === 'pending') return '<span class="chip warn">待审核</span>' +
-      '<div class="conf" style="margin-top:5px"><div class="bar"><i class="warn" style="--w:' + Math.round(q.conf * 100) + '%"></i></div>' +
-      '<span class="conf-val">' + q.conf.toFixed(2) + '</span></div>';
+      '<div class="t-sub">AI · 置信 ' + q.conf.toFixed(2) + '</div>';
     return '<span class="chip danger">已退回</span><div class="t-sub">' + E(q.rejectReason || '') + '</div>';
   }
 
@@ -163,78 +474,85 @@
     buildFilters();
     var rows = list();
     document.getElementById('cnt').textContent = '· ' + rows.length + ' 道' +
-      (fSubj === '全部' && fGrade === '全部' && fStatus === 'all' && !kw ? '（共 ' + all().length + '）' : ' / 共 ' + all().length);
+      (fSubj === '全部' && fGrade === '全部' && fType === '全部' && fKp === '全部' && fStatus === 'all' && !kw ? '（共 ' + all().length + '）' : ' / 共 ' + all().length);
     document.getElementById('rows').innerHTML = rows.length ? rows.map(function (q) {
-      var text = q.stem.replace(/<[^>]+>/g, '');
+      var text = ADMIN.mathPlain(q.stem).replace(/\n/g, ' ');   /* 列表单行摘要：上标还原 ^，换行折叠 */
       var nImg = (q.stemImgs || []).length +
         (q.subs || []).reduce(function (a, s) { return a + (s.imgs || []).length; }, 0);
       return '<tr data-id="' + q.id + '">' +
         '<td style="max-width:300px"><div class="t-main">' + E(text.slice(0, 32)) + (text.length > 32 ? '…' : '') + '</div>' +
-          '<div class="t-sub">' + E(q.id) + ' · ' + E(q.kp) + ' · ' + E(q.source) +
+          '<div class="t-sub">' + E(q.id) + ' · ' + E(q.source) +
           (nImg ? ' · <span class="g-chip">图 ' + nImg + '</span>' : '') + '</div></td>' +
         '<td><span class="chip ' + subjCls(q.subject) + '">' + E(q.subject) + '</span>' +
-          '<div class="t-sub">' + E(q.grade || '—') + '</div></td>' +
-        '<td><span class="chip line">' + q.type + ' ' + TYPE[q.type] + '</span></td>' +
+          '<div class="t-sub">' + E(GRADE_TXT[q.grade] || '不限') + '</div></td>' +
+        '<td><span class="chip line">' + E(q.type + ' ' + (q.tname || TYPE[q.type] || '')) + '</span></td>' +
+        '<td style="max-width:170px"><div class="t-sub" style="font-size:12px">' + E(q.kp) + '</div></td>' +
         '<td>' + E(q.difficulty) + '<div class="t-sub">' + q.score + ' 分</div></td>' +
         '<td>' + statusCell(q) + '</td>' +
-        '<td class="num">' + q.used + '</td>' +
-        '<td class="num">' + (q.right ? Math.round(q.right * 100) + '%' : '—') + '</td>' +
         '<td class="t-act">' +
           (q.status === 'pending' ? '<a class="btn btn-xs btn-primary" href="review.html">去审</a> ' : '') +
           '<button class="btn btn-xs btn-ghost" data-act="view">预览</button> ' +
+          '<button class="btn btn-xs btn-ghost" data-act="edit">编辑</button> ' +
           '<button class="btn btn-xs btn-ghost" data-act="del">' + I('trash') + '</button>' +
         '</td></tr>';
-    }).join('') : '<tr><td colspan="8"><div class="empty"><div class="ico">' + I('db') + '</div>' +
-      '<div class="empty-title">没有匹配的题目</div><div class="empty-sub">换科目 / 年级 / 状态，或用 AI 出一批</div></div></td></tr>';
+    }).join('') : '<tr><td colspan="7"><div class="empty"><div class="ico">' + I('db') + '</div>' +
+      '<div class="empty-title">没有匹配的题目</div><div class="empty-sub">换科目 / 年级 / 题型 / 知识点 / 状态，或用 AI 出一批</div></div></td></tr>';
   }
 
   /* ---------- 题目预览抽屉 ---------- */
   function viewQ(q) {
-    var body = '<div class="q-prev"><div class="q-stem"><span class="chip line">' + q.type + ' ' + TYPE[q.type] + '</span> ' +
-      '<span class="chip ' + subjCls(q.subject) + '">' + E(q.subject) + '</span> <span class="chip">' + E(q.grade || '—') + '</span> ' +
+    var body = '<div class="q-prev"><div class="q-stem"><span class="chip line">' + E(q.type + ' ' + (q.tname || TYPE[q.type] || '')) + '</span> ' +
+      '<span class="chip ' + subjCls(q.subject) + '">' + E(q.subject) + '</span> <span class="chip">' + E(GRADE_TXT[q.grade] || '不限') + '</span> ' +
       '<span class="chip">' + E(q.difficulty) + '</span> <span class="chip">' + q.score + ' 分</span>' +
-      '<div style="margin-top:10px">' + q.stem.replace(/\{\{1\}\}/g, '<span class="q-blank"></span>').replace(/\{\{2\}\}/g, '<span class="q-blank"></span>') + '</div>' +
+      '<div style="margin-top:10px">' + ADMIN.math(q.stem.replace(/\{\{1\}\}/g, '<span class="q-blank"></span>').replace(/\{\{2\}\}/g, '<span class="q-blank"></span>').replace(/\n/g, '<br>')) + '</div>' +
       figs(q.stemImgs) + '</div>';
     if (q.options) {
       body += '<div class="q-opts">' + q.options.map(function (o, i) {
-        var k = 'ABCD'[i];
-        return '<div class="q-opt' + (q.answer.indexOf(k) >= 0 ? ' right' : '') + '"><span class="k">' + k + '.</span><span>' + o + '</span></div>';
+        var k = optLetter(i);
+        return '<div class="q-opt' + (q.answer.indexOf(k) >= 0 ? ' right' : '') + '"><span class="k">' + k + '.</span><span>' + ADMIN.math(o) + '</span></div>';
       }).join('') + '</div>';
     }
     if (q.blanks) body += '<p class="q-ans">参考答案：' + q.blanks.map(E).join(' / ') + '</p>';
     if (q.points) body += '<p class="q-ans">采分点：' + q.points.map(function (p) { return E(p.label); }).join('；') + '</p>';
     /* T4：材料题组的子题（选择 / 填空 / 简答） */
     if (q.subs && q.subs.length) {
-      var bl = function (s) { return String(s || '').replace(/\{\{(\d)\}\}/g, '<span class="q-blank"></span>'); };
+      var bl = function (s) { return ADMIN.math(String(s || '').replace(/\{\{(\d)\}\}/g, '<span class="q-blank"></span>').replace(/\n/g, '<br>')); };
       body += q.subs.map(function (s, i) {
         var h = '<div class="q-sub"><div class="q-sub-h">' +
           '<span class="chip line">小题 ' + (i + 1) + '</span>' +
           '<span class="chip">' + E(SUBQ_TYPE[s.type] || s.type) + '</span>' +
           '<span class="chip">' + (s.score || 0) + ' 分</span></div><div>' + bl(s.stem) + '</div>' + figs(s.imgs);
         if (s.options) h += '<div class="q-opts">' + s.options.map(function (o, k) {
-          var kk = 'ABCD'[k];
+          var kk = optLetter(k);
           return '<div class="q-opt' + (String(s.answer || '').indexOf(kk) >= 0 ? ' right' : '') +
             '"><span class="k">' + kk + '.</span><span>' + o + '</span></div>';
         }).join('') + '</div>';
         if (s.blanks) h += '<p class="q-ans">参考答案：' + s.blanks.map(E).join(' / ') + '</p>';
+        else if (s.type !== 'choice' && s.answer) h += '<p class="q-ans">参考答案：' + nlBr(E(s.answer)) + '</p>';
         if (s.points) h += '<p class="q-ans">采分点：' + s.points.map(function (p) { return E(p.label); }).join('；') + '</p>';
+        if (s.expl) h += '<p class="q-ans">解析：' + nlBr(E(s.expl)) + '</p>';
         return h + '</div>';
       }).join('');
     }
-    if (q.note) body += '<p class="q-ans">补充说明：' + E(q.note) + '</p>';
-    body += '<p class="q-expl">' + q.expl + '</p></div>' +
+    if (q.note) body += '<p class="q-ans">补充说明：' + nlBr(E(q.note)) + '</p>';
+    body += '<p class="q-expl">' + nlBr(E(q.expl)) + '</p></div>' +
       '<div class="kv" style="margin-top:14px">' +
-      '<div class="kv-row"><div class="kv-k">科目 / 年级</div><div class="kv-v">' + E(q.subject) + ' · ' + E(q.grade || '—') + '</div></div>' +
-      '<div class="kv-row"><div class="kv-k">来源</div><div class="kv-v">' + E(q.by) + '</div></div>' +
-      '<div class="kv-row"><div class="kv-k">AI 置信</div><div class="kv-v">' + q.conf.toFixed(2) + '</div></div>' +
-      '<div class="kv-row"><div class="kv-k">使用 / 正确率</div><div class="kv-v">' + q.used + ' 次 · ' +
-        (q.right ? Math.round(q.right * 100) + '%' : '—') + '</div></div>' +
+      '<div class="kv-row"><div class="kv-k">科目 / 年级</div><div class="kv-v">' + E(q.subject) + ' · ' + E(GRADE_TXT[q.grade] || '不限') + '</div></div>' +
+      '<div class="kv-row"><div class="kv-k">来源</div><div class="kv-v">' + E(q.by) + (q.source === 'AI' ? ' · AI 置信 ' + q.conf.toFixed(2) : '') + '</div></div>' +
       (q.flag ? '<div class="kv-row"><div class="kv-k">AI 备注</div><div class="kv-v" style="color:var(--warn)">' + E(q.flag) + '</div></div>' : '') +
       '</div>';
     ADMIN.drawer({ title: q.id + ' · 题目预览', body: body });
   }
 
   /* ---------- 生成一组下拉选项 ---------- */
+  function optsG(sel) {
+    return GRADE_OPTS.map(function (g) { return '<option value="' + g[0] + '"' + (+sel === g[0] ? ' selected' : '') + '>' + g[1] + '</option>'; }).join('');
+  }
+  /* 科目下拉选项：后端 subject/list 连通用后端清单（含新增科），否则回落本地九科；值存科目名与 q.subject 可比 */
+  function subjOpts(sel) {
+    var list = SRV.ok ? SRV.subjects.map(function (s) { return s.subjectName; }) : SUBJECTS;
+    return list.map(function (s) { return '<option' + (s === sel ? ' selected' : '') + '>' + E(s) + '</option>'; }).join('');
+  }
   function opts(arr, sel) {
     return arr.map(function (v) { return '<option' + (v === sel ? ' selected' : '') + '>' + v + '</option>'; }).join('');
   }
@@ -252,14 +570,17 @@
         '<span class="subq-score">分值 <input class="inp" type="number" min="1" max="20" data-role="score" value="' + SUBQ_DEF[type] + '"></span>' +
         '<button type="button" class="btn btn-xs btn-ghost subq-del" title="删除本题">' + I('trash') + '</button>' +
       '</div>' +
-      '<textarea class="ta" data-role="stem" placeholder="子题题干' + (type === 'fill' ? '（空位用 {{1}} {{2}} 标记）' : '') + '"></textarea>' +
-      ADMIN.imgs.html({ label: '子题配图' }) +
+      '<textarea class="ta" data-role="stem" placeholder="子题题干' + (type === 'fill' ? '（空位用 {{1}} {{2}} 标记）' : '') + '，支持 \\(x^2\\) 公式写法"></textarea>' +
+      ADMIN.imgs.html({ label: '子题配图', upload: SRV.ok ? '/admin/problem/upload' : undefined }) +
       '<div class="subq-body' + (type === 'choice' ? ' on' : '') + '" data-body="choice">' +
-        '<textarea class="ta" data-role="opts" placeholder="选项，每行一个；第一行为正确答案"></textarea></div>' +
+        '<textarea class="ta" data-role="opts" placeholder="选项，每行一个；行首加 √ 标记正确答案（不标默认第一行）"></textarea></div>' +
       '<div class="subq-body' + (type === 'fill' ? ' on' : '') + '" data-body="fill">' +
         '<textarea class="ta" data-role="ans" placeholder="各空答案，每行一个，与 {{1}} {{2}} 顺序对应"></textarea></div>' +
       '<div class="subq-body' + (type === 'short' ? ' on' : '') + '" data-body="short">' +
+        '<textarea class="ta" data-role="refans" placeholder="参考答案（作答后对照给分）"></textarea>' +
         '<textarea class="ta" data-role="points" placeholder="采分点，每行一个"></textarea></div>' +
+      /* 每道子题独立解析（换子题类型不清空，作答后随题展示） */
+      '<textarea class="ta" data-role="expl" placeholder="本题解析（选填）"></textarea>' +
     '</div>';
   }
   /* 多行文本 → 去空数组 */
@@ -288,7 +609,7 @@
     var stu = ADMIN.currentStudent() || {};
     var weak = DB.get('weak', {})[ADMIN.currentId()] || [];
     var wkp = weak.length ? weak[0].kp : '';
-    var defGrade = stu.grade || DB.get('settings', {}).defaultGrade || '初三';
+    var defGrade = G_OLD[stu.grade] || G_OLD[DB.get('settings', {}).defaultGrade] || 17;
     var defSubj  = fSubj !== '全部' ? fSubj : (stu.subject || '数学');
     var defType  = 'T1';
 
@@ -298,9 +619,9 @@
         '<div class="ai-bar">' + I('sparkle') + '<span>按「科目 + 年级 + 学生薄弱知识点」生成，生成后自动预筛</span></div>' +
         '<div class="form-grid two">' +
           '<div class="field"><label>科目<span class="req">*</span></label><select class="sel" id="g-subject">' +
-            opts(SUBJECTS, defSubj) + '</select></div>' +
+            subjOpts(defSubj) + '</select></div>' +
           '<div class="field"><label>年级<span class="req">*</span></label><select class="sel" id="g-grade">' +
-            opts(GRADES, defGrade) + '</select></div>' +
+            optsG(defGrade) + '</select></div>' +
         '</div>' +
         '<div class="form-grid two">' +
           '<div class="field"><label>题型模板</label><select class="sel" id="g-type">' +
@@ -326,7 +647,7 @@
           var kp = dd.querySelector('#g-kp').value.trim();
           if (!kp) { ADMIN.toast('请填写知识点', 'warn'); return; }
           var subject = dd.querySelector('#g-subject').value;
-          var grade   = dd.querySelector('#g-grade').value;
+          var grade   = +dd.querySelector('#g-grade').value || 0;
           var type = dd.querySelector('#g-type').value;
           var n = +dd.querySelector('#g-n').value;
           var diff = ADMIN.segVal(dd.querySelector('#g-diff')) || '中';
@@ -347,7 +668,7 @@
                 difficulty: diff, score: type === 'T4' ? 12 : (type === 'T3' ? 6 : 3),
                 status: conf >= pass ? 'approved' : 'pending',
                 conf: conf, source: 'AI', by: 'AI · 刚刚生成', at: Date.now(),
-                stem: '（' + grade + subject + ' · ' + kp + '）AI 生成题目第 ' + (i + 1) + ' 题的题干示例，正式版由大模型按模板生成完整内容。',
+                stem: '（' + (GRADE_TXT[grade] || '不限') + subject + ' · ' + kp + '）AI 生成题目第 ' + (i + 1) + ' 题的题干示例，正式版由大模型按模板生成完整内容。',
                 subs: type === 'T4' ? [
                   { type: 'choice', score: 3, stem: '（AI 子题 1）根据材料，下列说法正确的是（　）',
                     options: ['选项 A', '选项 B', '选项 C', '选项 D'], answer: 'A' },
@@ -358,13 +679,13 @@
                 ] : undefined,
                 options: type === 'T1' ? ['选项 A', '选项 B', '选项 C', '选项 D'] : undefined,
                 answer: type === 'T1' ? 'A' : '（生成后自动给出）',
-                expl: 'AI 生成的解析示例：会引用课本对应小节，并按采分点拆解。', used: 0, right: 0,
+                expl: 'AI 生成的解析示例：会引用课本对应小节，并按采分点拆解。',
                 flag: conf < pass ? 'AI 置信 ' + conf.toFixed(2) + '：低于阈值，请人工核对' : null
               });
             }
             DB.set('qbank', list);
             ADMIN.closeDrawer();
-            ADMIN.toast('已生成 ' + n + ' 道（' + grade + subject + '）：直通 ' + okN + ' · 待审 ' + waitN);
+            ADMIN.toast('已生成 ' + n + ' 道（' + (GRADE_TXT[grade] || '不限') + subject + '）：直通 ' + okN + ' · 待审 ' + waitN);
             setTimeout(function () { if (waitN) location.href = 'review.html'; else render(); }, 600);
           }, 1300);
         });
@@ -372,97 +693,161 @@
     });
   });
 
-  /* ---------- 手动录入（T1–T4 四类模板，选题型即换字段） ---------- */
-  document.getElementById('manual').addEventListener('click', function () {
+  /* ---------- 新增知识点（页头「＋ 知识点」）：独立入口，先建标签再录题 ---------- */
+  document.getElementById('kp-add').addEventListener('click', function () {
+    var defSubj = fSubj !== '全部' ? fSubj : '数学';
+    var body =
+      '<div class="kv-row" style="margin-bottom:4px"><div class="kv-v" style="color:var(--text-2)">知识点标签挂在科目下；建好后手动录入 / AI 出题的知识点下拉里就能选到。</div></div>' +
+      '<div class="field"><label>所属科目<span class="req">*</span></label><select class="sel" id="k-subject">' + subjOpts(defSubj) + '</select></div>' +
+      '<div class="field"><label>知识点名称<span class="req">*</span></label>' +
+        '<input class="inp" id="k-name" placeholder="如：一元二次方程 · 配方法"></div>';
+    ADMIN.drawer({
+      title: '新增知识点标签',
+      body: body,
+      foot: '<button class="btn" data-x="no">取消</button><button class="btn btn-primary" data-x="ok">保存标签</button>',
+      onMount: function (d) {
+        var nameEl = d.querySelector('#k-name');
+        nameEl.focus();
+        d.querySelector('[data-x="no"]').addEventListener('click', ADMIN.closeDrawer);
+        d.querySelector('[data-x="ok"]').addEventListener('click', function () {
+          var subject = d.querySelector('#k-subject').value;
+          var name = nameEl.value.trim();
+          if (!name) { ADMIN.toast('请填写知识点名称', 'warn'); return; }
+          if (!SRV.ok) { ADMIN.toast('后端未连通，标签只能入库后端后再用（演示模式不开放）', 'warn'); return; }
+          var s = SRV.subjects.filter(function (x) { return x.subjectName === subject; })[0];
+          if (!s) { ADMIN.toast('科目 id 换算失败', 'warn'); return; }
+          srvKpAdd(s.id, name).then(function (t) {
+            if (t && t.tagName && SRV_KP_SID === s.id && !SRV_KP.some(function (x) { return x.tagName === t.tagName; }))
+              SRV_KP.push(t);          /* 与当前筛选联动科目相同 → 筛选下拉立即补上 */
+            ADMIN.closeDrawer();
+            ADMIN.toast('已新增知识点标签「' + (t && t.tagName || name) + '」');
+            render();
+          }).catch(function (err) {
+            ADMIN.toast('标签入库失败（' + ((err && err.message) || err) + '），可重试', 'warn');
+          });
+        });
+      }
+    });
+  });
+
+  /* ---------- 手动录入 / 编辑题目（共用一套抽屉，T1–T4 四类模板） ----------
+     editQ = null → 新增；传本地题目对象 → 编辑（回填全部字段，保存时若有 sid 且后端连通
+     则同步 POST /admin/problem/update_problem；本地演示题（无 sid）只改本地）。 */
+  function openProblemForm(editQ) {
+    var isEdit = !!editQ;
     var stu = ADMIN.currentStudent() || {};
-    var defGrade = stu.grade || DB.get('settings', {}).defaultGrade || '初三';
+    var defGrade = G_OLD[stu.grade] || G_OLD[DB.get('settings', {}).defaultGrade] || 17;
     var defSubj = fSubj !== '全部' ? fSubj : (stu.subject || '数学');
-    var defType = 'T1';
+    /* 题型按钮：后端连通 → 库里清单按 id 升序（展示码 T+id，名字跟库）；离线 → T1-T4 模板 */
+    var TYPE_BTNS = SRV.types.length
+      ? SRV.types.slice().sort(function (a, b) { return a.id - b.id; })
+        .filter(function (t) { return srvTypeOf(t.typeName); })
+        .map(function (t) { return { v: srvCodeOf(t), label: srvCodeOf(t) + ' ' + t.typeName }; })
+      : ['T1', 'T2', 'T3', 'T4'].map(function (t) { return { v: t, label: t + ' ' + TYPE[t] }; });
+    var defType = TYPE_BTNS[0].v;
+    if (isEdit && editQ.type) {
+      for (var ti = 0; ti < TYPE_BTNS.length; ti++) {
+        if (TYPE_BTNS[ti].v === editQ.type) { defType = editQ.type; break; }
+        if (kindOf(TYPE_BTNS[ti].v) === kindOf(editQ.type)) { defType = TYPE_BTNS[ti].v; break; }  /* 跨模式兜底：按模板匹配 */
+      }
+    }
 
     ADMIN.drawer({
-      title: '手动录入题目',
+      title: isEdit ? '编辑题目 · ' + E(editQ.id) : '手动录入题目',
       body: '<div class="form-grid">' +
         '<div class="form-grid two">' +
           '<div class="field"><label>科目<span class="req">*</span></label><select class="sel" id="m-subject">' +
-            opts(SUBJECTS, defSubj) + '</select></div>' +
+            subjOpts(isEdit ? editQ.subject : defSubj) + '</select></div>' +
           '<div class="field"><label>年级<span class="req">*</span></label><select class="sel" id="m-grade">' +
-            opts(GRADES, defGrade) + '</select></div>' +
+            optsG(isEdit && editQ.grade != null ? editQ.grade : defGrade) + '</select></div>' +
         '</div>' +
         '<div class="form-grid two">' +
           '<div class="field"><label>难度</label><div class="seg" id="m-diff">' +
             ['易', '中', '难'].map(function (v) {
-              return '<button type="button" data-val="' + v + '" class="' + (v === '中' ? 'on' : '') + '">' + v + '</button>';
+              var cur = isEdit ? (editQ.difficulty || '中') : '中';
+              return '<button type="button" data-val="' + v + '" class="' + (v === cur ? 'on' : '') + '">' + v + '</button>';
             }).join('') + '</div></div>' +
-          '<div class="field"><label>分值</label><input class="inp" id="m-score" type="number" min="1" max="20" value="3"></div>' +
+          '<div class="field"><label>分值</label><input class="inp" id="m-score" type="number" min="1" max="20" value="' +
+            (isEdit && editQ.score ? editQ.score : 3) + '"></div>' +
         '</div>' +
-        '<div class="field"><label>题型模板<span class="req">*</span></label>' +
+        '<div class="field"><label>题型<span class="req">*</span></label>' +
           '<div class="seg wrap" id="m-type">' +
-            '<button type="button" class="on" data-val="T1">T1 选择题</button>' +
-            '<button type="button" data-val="T2">T2 填空题</button>' +
-            '<button type="button" data-val="T3">T3 简答题</button>' +
-            '<button type="button" data-val="T4">T4 材料题组</button>' +
+            TYPE_BTNS.map(function (b) {
+              return '<button type="button" data-val="' + E(b.v) + '"' + (b.v === defType ? ' class="on"' : '') + '>' +
+                E(b.label) + '</button>';
+            }).join('') +
           '</div></div>' +
-        '<div class="field"><label>知识点<span class="req">*</span></label>' +
-          '<input class="inp" id="m-kp" placeholder="如：一元二次方程 · 配方法"></div>' +
+        '<div class="field"><label>知识点<span class="req">*</span>（<a href="javascript:void(0)" id="m-kp-add-link" style="text-decoration:underline">没有想要的？去新增</a>）</label>' +
+          '<select class="sel" id="m-kp"></select></div>' +
 
         /* T1 选择 */
         '<div class="fset on" data-set="T1">' +
-          '<div class="field"><label>题干<span class="req">*</span>（可用 x<sup>2</sup> 上标写法）</label>' +
-            '<textarea class="ta" id="t1-stem" placeholder="方程 x^2 − 4x + 3 = 0 用配方法可化为（　）"></textarea>' +
-            ADMIN.imgs.html({ label: '题干配图', hint: '图形题 / 图表题的图放这里' }) + '</div>' +
-          '<div class="field"><label>选项（每行一个，<b>第一行为正确答案</b>）<span class="req">*</span></label>' +
-            '<textarea class="ta" id="t1-opts" placeholder="(x − 2)^2 = 1&#10;(x − 2)^2 = −1&#10;(x + 2)^2 = 1&#10;(x − 4)^2 = 13"></textarea>' +
-            '<div class="hint">存入时会自动把第一项打乱为 ABCD 中的正确项。</div></div>' +
+          '<div class="field"><label>题干<span class="req">*</span>（支持公式写法：<code>\\(6n^3-2n^2\\)</code> 或裸写 <code>x^2</code>、<code>a_1</code>，保存后展示为上/下标）</label>' +
+            '<textarea class="ta" id="t1-stem" placeholder="化简 \\((6n^3-2n^2+5n^3+n^2)\\)，结果为（　）">' +
+            (isEdit && kindOf(editQ.type) === 'T1' ? E(ADMIN.mathPlain(String(editQ.stem || ''))) : '') + '</textarea>' +
+            ADMIN.imgs.html({ label: '题干配图', hint: '图形题 / 图表题的图放这里', upload: SRV.ok ? '/admin/problem/upload' : undefined }) + '</div>' +
+          '<div class="field"><label>选项（每行一个，<b>行首加 √ 标记正确答案</b>，只能标一个）<span class="req">*</span></label>' +
+            '<textarea class="ta" id="t1-opts" placeholder="(x − 2)^2 = 1&#10;√ (x − 2)^2 = −1&#10;(x + 2)^2 = 1&#10;(x − 4)^2 = 13">' +
+            (isEdit && kindOf(editQ.type) === 'T1' && editQ.options ? E(markOpts(editQ.options, editQ.answer)) : '') + '</textarea>' +
+            '<div class="hint">行首 √（或 *）= 正确答案，存入时自动去掉标记；不标则默认第一行为答案。行序不洗牌，按填写顺序存 ABCD。</div></div>' +
         '</div>' +
 
         /* T2 填空 */
         '<div class="fset" data-set="T2">' +
           '<div class="field"><label>题干<span class="req">*</span>（空位用 <code>{{1}}</code> <code>{{2}}</code> 标记）</label>' +
-            '<textarea class="ta" id="t2-stem" placeholder="用化学用语填空：2 个氧原子 {{1}}；1 个水分子 {{2}}。"></textarea>' +
-            ADMIN.imgs.html({ label: '题干配图', hint: '如装置图、示意图' }) + '</div>' +
+            '<textarea class="ta" id="t2-stem" placeholder="用化学用语填空：2 个氧原子 {{1}}；1 个水分子 {{2}}。">' +
+            (isEdit && kindOf(editQ.type) === 'T2' ? E(editQ.stem || '') : '') + '</textarea>' +
+            ADMIN.imgs.html({ label: '题干配图', hint: '如装置图、示意图', upload: SRV.ok ? '/admin/problem/upload' : undefined }) + '</div>' +
           '<div class="field"><label>各空答案（每行一个，与 {{1}} {{2}} 顺序对应）<span class="req">*</span></label>' +
-            '<textarea class="ta" id="t2-ans" placeholder="2O&#10;H₂O"></textarea></div>' +
+            '<textarea class="ta" id="t2-ans" placeholder="2O&#10;H₂O">' +
+            (isEdit && kindOf(editQ.type) === 'T2' && editQ.blanks ? E(editQ.blanks.join('\n')) : '') + '</textarea></div>' +
         '</div>' +
 
         /* T3 简答 */
         '<div class="fset" data-set="T3">' +
           '<div class="field"><label>题干<span class="req">*</span></label>' +
-            '<textarea class="ta" id="t3-stem" placeholder="简述秦朝为加强中央集权在政治上采取的主要措施。"></textarea>' +
-            ADMIN.imgs.html({ label: '题干配图', hint: '如历史地图、文言文图片' }) + '</div>' +
+            '<textarea class="ta" id="t3-stem" placeholder="简述秦朝为加强中央集权在政治上采取的主要措施。">' +
+            (isEdit && kindOf(editQ.type) === 'T3' ? E(editQ.stem || '') : '') + '</textarea>' +
+            ADMIN.imgs.html({ label: '题干配图', hint: '如历史地图、文言文图片', upload: SRV.ok ? '/admin/problem/upload' : undefined }) + '</div>' +
           '<div class="field"><label>采分点（每行一个，判分时按关键词命中）<span class="req">*</span></label>' +
-            '<textarea class="ta" id="t3-points" placeholder="确立皇帝制度&#10;中央设三公（丞相、太尉、御史大夫）&#10;地方推行郡县制"></textarea></div>' +
+            '<textarea class="ta" id="t3-points" placeholder="确立皇帝制度&#10;中央设三公（丞相、太尉、御史大夫）&#10;地方推行郡县制">' +
+            (isEdit && kindOf(editQ.type) === 'T3' && editQ.points ? E(editQ.points.map(function (p) { return p.label; }).join('\n')) : '') + '</textarea></div>' +
         '</div>' +
 
         /* T4 材料题组：子题可选 选择 / 填空 / 简答 */
         '<div class="fset" data-set="T4">' +
           '<div class="field"><label>材料 / 阅读文本<span class="req">*</span></label>' +
-            '<textarea class="ta" id="t4-stem" placeholder="给出材料原文或图表描述，学生基于材料作答。"></textarea>' +
-            ADMIN.imgs.html({ label: '材料配图', hint: '图表 / 地图 / 统计图等，整组共用' }) + '</div>' +
+            '<textarea class="ta" id="t4-stem" placeholder="给出材料原文或图表描述，学生基于材料作答。">' +
+            (isEdit && kindOf(editQ.type) === 'T4' ? E(editQ.stem || '') : '') + '</textarea>' +
+            ADMIN.imgs.html({ label: '材料配图', hint: '图表 / 地图 / 统计图等，整组共用', upload: SRV.ok ? '/admin/problem/upload' : undefined }) + '</div>' +
           '<div class="field"><label>子题（每题可独立选「选择 / 填空 / 简答」）<span class="req">*</span></label>' +
             '<div class="subq-list" id="t4-list"></div>' +
             '<button type="button" class="btn btn-sm t4-add" id="t4-add">+ 添加子题</button>' +
             '<div class="t4-sum" id="t4-sum"></div></div>' +
           '<div class="field"><label>补充说明（可选，整组共用）</label>' +
-            '<textarea class="ta" id="t4-note" placeholder="如：第 (2) 问需结合材料，言之有理即可。"></textarea></div>' +
+            '<textarea class="ta" id="t4-note" placeholder="如：第 (2) 问需结合材料，言之有理即可。">' +
+            (isEdit && kindOf(editQ.type) === 'T4' ? E(editQ.note || '') : '') + '</textarea></div>' +
         '</div>' +
 
         '<div class="field"><label>解析（学生端作答后展示）</label>' +
-          '<textarea class="ta" id="m-expl" placeholder="讲清「为什么」，可按采分点拆解。"></textarea></div>' +
+          '<textarea class="ta" id="m-expl" placeholder="讲清「为什么」，可按采分点拆解。">' +
+          (isEdit ? E(editQ.expl || '') : '') + '</textarea></div>' +
         '</div>',
       foot: '<button class="btn" data-x="no">取消</button><button class="btn btn-primary" data-x="ok">存入题库</button>',
       onMount: function (d) {
         ADMIN.seg('#m-diff');
-        var mtype = 'T1';
+        var mtype = defType;
         var scoreEl = d.querySelector('#m-score');
 
         /* ---- T4 子题编辑器：增删 + 三题型切换 + 分值合计 ---- */
         var listEl = d.querySelector('#t4-list'), addBtn = d.querySelector('#t4-add'), sumEl = d.querySelector('#t4-sum');
+        var editKp = isEdit ? (editQ.kp || '') : '';      /* 编辑模式：知识点下拉预选 */
         function syncSum() {
           var t = 0;
           listEl.querySelectorAll('[data-role="score"]').forEach(function (x) { t += (+x.value || 0); });
           sumEl.innerHTML = '整组合计 <b>' + t + '</b> 分' + (t ? '' : ' —— 请填写子题分值');
           /* 只有停在 T4 上时才让合计接管外层分值 */
-          if (mtype === 'T4' && !scoreEl.dataset.touched) scoreEl.value = t || '';
+          if (kindOf(mtype) === 'T4' && !scoreEl.dataset.touched) scoreEl.value = t || '';
         }
         function reindex() {
           var items = listEl.querySelectorAll('.subq');
@@ -503,58 +888,132 @@
         listEl.addEventListener('input', function (e) {
           if (e.target.getAttribute('data-role') === 'score') { e.target.dataset.touched = '1'; syncSum(); }
         });
-        addSub('short');                                /* 默认先给一道简答子题 */
+        /* 子题预填：编辑材料题时按已存子题逐道重建（题型/分值/题干/答案/配图） */
+        if (isEdit && kindOf(editQ.type) === 'T4' && editQ.subs && editQ.subs.length) {
+          editQ.subs.forEach(function (s) {
+            addSub(s.type || 'short');
+            var els = listEl.querySelectorAll('.subq');
+            var el = els[els.length - 1];
+            var sc = el.querySelector('[data-role="score"]');
+            sc.value = s.score || SUBQ_DEF[s.type || 'short']; sc.dataset.touched = '1';
+            el.querySelector('[data-role="stem"]').value = s.stem || '';
+            if (s.type === 'choice') el.querySelector('[data-role="opts"]').value = markOpts(s.options, s.answer);
+            if (s.type === 'fill') el.querySelector('[data-role="ans"]').value = (s.blanks || []).join('\n');
+            if (s.type === 'short') {
+              if (s.answer) el.querySelector('[data-role="refans"]').value = s.answer;   /* 参考答案回填 */
+              el.querySelector('[data-role="points"]').value = (s.points || []).map(function (p) { return p.label; }).join('\n');
+            }
+            if (s.expl) el.querySelector('[data-role="expl"]').value = s.expl;           /* 子题解析回填 */
+            var box = el.querySelector('.imgbox[data-imgs]');
+            if (box && s.imgs && s.imgs.length) ADMIN.imgs.set(box, s.imgs);
+          });
+        } else addSub('short');                          /* 新增：默认先给一道简答子题 */
+
+        /* 题干预填图区：编辑时回填已存配图引用 */
+        if (isEdit && editQ.stemImgs && editQ.stemImgs.length) {
+          var stemBox = d.querySelector('.fset[data-set="' + kindOf(editQ.type) + '"] .imgbox[data-imgs]');
+          if (stemBox) ADMIN.imgs.set(stemBox, editQ.stemImgs);
+        }
 
         function switchSet(t) {
           mtype = t;
+          var k = kindOf(t);                             /* 展示码 → 渲染模板（T+后端id ≠ 模板码） */
           d.querySelectorAll('.fset').forEach(function (el) {
-            el.classList.toggle('on', el.getAttribute('data-set') === t);
+            el.classList.toggle('on', el.getAttribute('data-set') === k);
           });
-          if (t === 'T4') { scoreEl.dataset.touched = ''; syncSum(); return; }  /* T4 分值 = 子题合计 */
+          if (k === 'T4') { scoreEl.dataset.touched = ''; syncSum(); return; }  /* 材料题分值 = 子题合计 */
           scoreEl.dataset.touched = '';
-          scoreEl.value = (t === 'T3' ? 6 : (t === 'T2' ? 4 : 3));
+          scoreEl.value = (k === 'T3' ? 6 : (k === 'T2' ? 4 : 3));
         }
         scoreEl.addEventListener('input', function () { scoreEl.dataset.touched = '1'; });
         ADMIN.seg('#m-type', function (v) { switchSet(v); });
+        switchSet(mtype);                                /* 按当前题型展开对应分区 */
+        /* 编辑非材料题：分值用题目原值（switchSet 刚覆写过），标记已改避免再被模板默认值覆盖 */
+        if (isEdit && kindOf(mtype) !== 'T4' && editQ.score) { scoreEl.value = editQ.score; scoreEl.dataset.touched = '1'; }
+
+        /* ---------- 知识点：纯下拉选（标签由页头「＋ 知识点」统一维护） ----------
+           后端连通 → knowledge_tags?subjectId=拉当前科标签；否则回落本地该科 kp 聚合（无 id，
+           此时题目 knowledgeTagId 发 null）。新建标签走页头按钮，不在这里做。 */
+        var kpSel = d.querySelector('#m-kp');
+        var mTags = [];   /* 表单当前学科的标签 [{id, tagName}] */
+
+        function mKpFill(keep) {
+          var html = '<option value="">请选择知识点</option>';
+          mTags.forEach(function (t) {
+            html += '<option value="' + E(t.tagName) + '">' + E(t.tagName) + '</option>';
+          });
+          kpSel.innerHTML = html;
+          if (keep && mTags.some(function (t) { return t.tagName === keep; })) kpSel.value = keep;
+        }
+        function mKpLoad() {
+          var subject = d.querySelector('#m-subject').value;
+          var prev = kpSel.value || editKp;
+          if (!SRV.ok) {
+            /* 回落：本地题库该科 kp 去重 */
+            var seen = {};
+            mTags = all().filter(function (q) { return q.subject === subject && !seen[q.kp] && (seen[q.kp] = 1); })
+              .map(function (q) { return { tagName: q.kp }; });
+            mKpFill(prev);
+            return;
+          }
+          var s = SRV.subjects.filter(function (x) { return x.subjectName === subject; })[0];
+          srvKpTags(s ? s.id : null).then(function (tags) {
+            mTags = tags || [];
+            mKpFill(prev);
+          }).catch(function () {
+            mTags = [];
+            mKpFill('');
+          });
+        }
+        d.querySelector('#m-subject').addEventListener('change', mKpLoad);
+        mKpLoad();
+        d.querySelector('#m-kp-add-link').addEventListener('click', function () {
+          ADMIN.closeDrawer();
+          document.getElementById('kp-add').click();
+        });
 
         d.querySelector('[data-x="no"]').addEventListener('click', ADMIN.closeDrawer);
         d.querySelector('[data-x="ok"]').addEventListener('click', function () {
-          var kp = d.querySelector('#m-kp').value.trim();
+          var kp = kpSel.value;
           var subject = d.querySelector('#m-subject').value;
-          var grade = d.querySelector('#m-grade').value;
+          var grade = +d.querySelector('#m-grade').value || 0;
           var diff = ADMIN.segVal(d.querySelector('#m-diff')) || '中';
-          var score = +scoreEl.value || (mtype === 'T4' ? 8 : (mtype === 'T3' ? 6 : 3));
+          var score = +scoreEl.value || (mk === 'T4' ? 8 : (mk === 'T3' ? 6 : 3));
           var expl = d.querySelector('#m-expl').value.trim() || '（待补充解析）';
           var val = function (id) { var el = d.querySelector(id); return el ? el.value.trim() : ''; };
           var lines = function (id) { return val(id).split('\n').map(function (x) { return x.trim(); }).filter(Boolean); };
+          var mk = kindOf(mtype);                        /* 渲染模板（T1-T4），与展示码解耦 */
           var item = {
-            id: 'Q-' + (1100 + Math.floor(Math.random() * 800)),
+            id: isEdit ? editQ.id : 'Q-' + (1100 + Math.floor(Math.random() * 800)),
             subject: subject, grade: grade, type: mtype, kp: kp,
             star: diff === '难' ? 3 : (diff === '易' ? 1 : 2), difficulty: diff, score: score,
-            status: 'approved', conf: 1, source: '手动', by: '我 · 手动录入', at: Date.now(),
-            expl: expl, used: 0, right: 0
+            status: 'approved', conf: 1, source: '手动',
+            by: isEdit ? (editQ.by || '手动') : '我 · 手动录入',
+            at: isEdit ? editQ.at : Date.now(),
+            expl: expl
           };
-          if (!kp) { ADMIN.toast('请填写知识点', 'warn'); return; }
-          /* 题干配图：T1–T3 取当前题型分区，T4 取「材料配图」 */
-          var stemIm = imgsOf(d.querySelector('.fset[data-set="' + mtype + '"]'));
+          if (!kp) { ADMIN.toast('请选择知识点（没有想要的点页头「＋ 知识点」先建）', 'warn'); return; }
+          /* 题干配图：T1–T3 取当前题型分区，材料题取「材料配图」（展示码换模板再找分区） */
+          var stemIm = imgsOf(d.querySelector('.fset[data-set="' + kindOf(mtype) + '"]'));
           if (stemIm.length) item.stemImgs = stemIm;
-          if (mtype === 'T1') {
+          if (mk === 'T1') {
             var stem = val('#t1-stem');
-            var opts2 = lines('#t1-opts');
-            if (!stem || opts2.length < 2) { ADMIN.toast('题干、至少两个选项必填', 'warn'); return; }
-            item.stem = stem.replace(/\^2/g, '<sup>2</sup>');
-            item.options = opts2; item.answer = 'A';
-          } else if (mtype === 'T2') {
+            var pv1 = parseMarkedOpts(val('#t1-opts'));
+            if (pv1.ansIdx === -2) { ADMIN.toast('正确答案标记（√ 或 *）最多标一个', 'warn'); return; }
+            if (!stem || pv1.options.length < 2) { ADMIN.toast('题干、至少两个选项必填', 'warn'); return; }
+            item.stem = ADMIN.mathRaw(stem);   /* 去定界符+符号命令，^n 原样存纯文本，展示时转上标 */
+            item.options = pv1.options; item.answer = optLetter(pv1.ansIdx);
+          } else if (mk === 'T2') {
             var stem2 = val('#t2-stem');
             var ans2 = lines('#t2-ans');
             if (!stem2 || !ans2.length) { ADMIN.toast('题干与各空答案必填', 'warn'); return; }
             if (/\{\{1\}\}/.test(stem2) && !/\{\{\d\}\}/.test(stem2)) { ADMIN.toast('题干缺少 {{1}} 占位', 'warn'); return; }
-            item.stem = stem2; item.blanks = ans2; item.answer = ans2.join(' / ');
-          } else if (mtype === 'T3') {
+            item.stem = ADMIN.mathRaw(stem2); item.blanks = ans2; item.answer = ans2.join(' / ');
+          } else if (mk === 'T3') {
             var stem3 = val('#t3-stem');
             var pts3 = lines('#t3-points');
             if (!stem3 || !pts3.length) { ADMIN.toast('题干与至少一个采分点必填', 'warn'); return; }
-            item.stem = stem3;
+            item.stem = ADMIN.mathRaw(stem3);
             item.points = pts3.map(function (p) { return { label: p, k: p.replace(/[（(].*?[)）]/g, '').split(/[、，,]/).filter(Boolean).slice(0, 3) }; });
           } else {
             var stem4 = val('#t4-stem');
@@ -565,39 +1024,113 @@
               var st = el.querySelector('[data-role="stem"]').value.trim();
               var sc = +el.querySelector('[data-role="score"]').value || SUBQ_DEF[t];
               if (!st) { if (!bad4) bad4 = i + 1; return; }
-              var o = { type: t, stem: st, score: sc };
+              var o = { type: t, stem: ADMIN.mathRaw(st), score: sc };
               var si = imgsOf(el);                 /* 子题自己的配图 */
               if (si.length) o.imgs = si;
               if (t === 'choice') {
-                o.options = linesOf(el.querySelector('[data-role="opts"]').value);
-                o.answer = 'A';
-                if (o.options.length < 2) { if (!bad4) bad4 = i + 1; return; }
+                var pv4 = parseMarkedOpts(el.querySelector('[data-role="opts"]').value);
+                o.options = pv4.options; o.answer = optLetter(pv4.ansIdx);
+                if (pv4.ansIdx === -2 || o.options.length < 2) { if (!bad4) bad4 = i + 1; return; }
               } else if (t === 'fill') {
                 o.blanks = linesOf(el.querySelector('[data-role="ans"]').value);
                 o.answer = o.blanks.join(' / ');
                 if (!o.blanks.length) { if (!bad4) bad4 = i + 1; return; }
               } else {
+                o.answer = el.querySelector('[data-role="refans"]').value.trim();   /* 简答子题参考答案 */
                 o.points = toPoints(linesOf(el.querySelector('[data-role="points"]').value));
                 if (!o.points.length) { if (!bad4) bad4 = i + 1; return; }
               }
+              var ex4 = el.querySelector('[data-role="expl"]').value.trim();        /* 子题独立解析 */
+              if (ex4) o.expl = ex4;
               subs4.push(o); total4 += sc;
             });
             if (bad4) { ADMIN.toast('第 ' + bad4 + ' 题的题干或答案未填完整', 'warn'); return; }
             if (!subs4.length) { ADMIN.toast('请至少添加一道子题', 'warn'); return; }
-            item.stem = stem4; item.subs = subs4; item.score = total4;
+            item.stem = ADMIN.mathRaw(stem4); item.subs = subs4; item.score = total4;
             var note4 = val('#t4-note');
             if (note4) item.note = note4;
           }
-          var list = DB.get('qbank', []);
-          list.unshift(item);
-          DB.set('qbank', list);
+          /* ---------- 后端 add_problem / update_problem：本地先落库，请求 fire-and-forget ----------
+             换算：科目名→subjectId、T 码→problemTypeId、kp 文本→knowledgeTagId、易中难→0/1/2；
+             photo/options/scorePoints 按 DTO 口径发 JSON 字符串。编辑且有 sid（后端题）→ 发
+             update_problem（多带 id）；本地演示题（无 sid）或 SRV 不通 → 纯本地。
+             T3/T2 子题无答案文本 → answer 发 ''（表 NOT NULL）。 */
+          if (SRV.ok) {
+            /* 父题 id = 展示码直接对号（T+后端id → id）；子题 choice/fill/short 按模板关键词取
+               对应后端 id。types 拉取失败 → 映射为 null，不发请求 */
+            var ptid = typeIdOf(mtype);
+            var SUB_TID = { choice: srvTypeId('T1'), fill: srvTypeId('T2'), short: srvTypeId('T3') };
+            var sId = (SRV.subjects.filter(function (x) { return x.subjectName === subject; })[0] || {}).id;
+            var kTag = mTags.filter(function (t) { return t.tagName === kp; })[0];
+            var payload = {
+              subjectId: sId != null ? sId : null,
+              problemTypeId: ptid,
+              knowledgeTagId: kTag && kTag.id != null ? kTag.id : null,
+              grade: grade,
+              difficultyLevel: diff === '难' ? 2 : (diff === '易' ? 0 : 1),
+              score: item.score,
+              problem: item.stem,
+              photo: (item.stemImgs && item.stemImgs.length) ? JSON.stringify(item.stemImgs) : null,
+              options: mk === 'T1' ? JSON.stringify(item.options) : null,
+              answer: item.answer != null ? item.answer : '',
+              scorePoints: (mk === 'T3' && item.points) ? JSON.stringify(item.points) : null,
+              analysis: item.expl || '',
+              subProblemDTOS: mk === 'T4' ? subs4.map(function (s) {
+                return {
+                  problemTypeId: SUB_TID[s.type],
+                  score: s.score,
+                  problem: s.stem,
+                  options: s.options ? JSON.stringify(s.options) : null,
+                  photo: (s.imgs && s.imgs.length) ? JSON.stringify(s.imgs) : null,
+                  answer: s.answer != null ? s.answer : '',
+                  scorePoints: s.points ? JSON.stringify(s.points) : null,
+                  analysis: s.expl || null
+                };
+              }) : null
+            };
+            var srvEdit = isEdit && editQ.sid != null;
+            var srvSend = (!isEdit || srvEdit) && ptid != null;   /* 题型 id 映射不到（types 未拉到）→ 不发 */
+            if (srvSend) {
+              if (srvEdit) payload.id = +editQ.sid;      /* ProblemUpdateDTO.id */
+              (srvEdit ? srvProblemUpdate(payload) : srvProblemAdd(payload)).then(function () {
+                ADMIN.toast(srvEdit ? '修改已同步后端' : '题目已入库后端');
+                queueProblemsLoad();                     /* 本地行无 sid 会被列表过滤，拉后端行接力显示 */
+              }).catch(function (err) {
+                ADMIN.toast('后端同步失败（' + ((err && err.message) || err) + '），本次只存本地', 'warn');
+              });
+            }
+          }
+          if (isEdit) {
+            /* 编辑：原位合并（保留 id/sid/来源/状态/时间），清掉旧题型专属字段再写入新内容 */
+            var lib = DB.get('qbank', []);
+            for (var ei = 0; ei < lib.length; ei++) {
+              if (lib[ei].id !== editQ.id) continue;
+              var keep = { sid: lib[ei].sid, source: lib[ei].source, conf: lib[ei].conf,
+                           by: lib[ei].by, at: lib[ei].at, status: lib[ei].status, flag: lib[ei].flag };
+              ['stem', 'stemImgs', 'options', 'answer', 'blanks', 'points', 'subs', 'note', 'expl']
+                .forEach(function (k) { delete lib[ei][k]; });
+              Object.keys(keep).forEach(function (k) { if (keep[k] != null) lib[ei][k] = keep[k]; });
+              Object.keys(item).forEach(function (k) {
+                if (k === 'id' || k === 'at' || k === 'status' || k === 'source' || k === 'conf' || k === 'by') return;
+                lib[ei][k] = item[k];
+              });
+              break;
+            }
+            DB.set('qbank', lib);
+          } else {
+            var list = DB.get('qbank', []);
+            list.unshift(item);
+            DB.set('qbank', list);
+          }
           ADMIN.closeDrawer();
-          ADMIN.toast('已存入题库：' + grade + subject + ' · ' + mtype);
+          ADMIN.toast(isEdit ? '已保存修改：' + (GRADE_TXT[grade] || '不限') + subject + ' · ' + mtype
+                             : '已存入题库：' + (GRADE_TXT[grade] || '不限') + subject + ' · ' + mtype);
           render();
         });
       }
     });
-  });
+  }
+  document.getElementById('manual').addEventListener('click', function () { openProblemForm(null); });
 
   /* ---------- 列表事件 ---------- */
   document.getElementById('rows').addEventListener('click', function (e) {
@@ -607,6 +1140,7 @@
     var q = DB.get('qbank', []).filter(function (x) { return x.id === tr.getAttribute('data-id'); })[0];
     if (!q) return;
     if (b.getAttribute('data-act') === 'view') viewQ(q);
+    if (b.getAttribute('data-act') === 'edit') openProblemForm(q);
     if (b.getAttribute('data-act') === 'del') {
       ADMIN.confirm({
         title: '删除这道题？', danger: true, ok: '删除',
@@ -621,19 +1155,24 @@
   });
 
   /* 筛选：动态生成的按钮也要能被 ADMIN.seg 的事件委托接住 */
-  ADMIN.seg('#f-subj', function (v) { fSubj = v; render(); });
-  ADMIN.seg('#f-grade', function (v) { fGrade = v; render(); });
-  ADMIN.seg('#f-status', function (v) { fStatus = v; render(); });
-  document.getElementById('kw').addEventListener('input', function () { kw = this.value.trim(); render(); });
+  /* 学科切换 → 知识点清单随 subjectId 联动重拉（loadKpTags 内部会 render） */
+  ADMIN.seg('#f-subj', function (v) { fSubj = v; loadKpTags(); render(); queueProblemsLoad(); });
+    ADMIN.seg('#f-type', function (v) { fType = v; render(); queueProblemsLoad(); });
+  document.getElementById('f-grade').addEventListener('change', function () { fGrade = this.value === '全部' ? '全部' : +this.value; render(); queueProblemsLoad(); });
+  document.getElementById('f-kp').addEventListener('change', function () { fKp = this.value; render(); queueProblemsLoad(); });
+  ADMIN.seg('#f-status', function (v) { fStatus = v; render(); });   /* 状态是本地演示概念，不发后端 */
+  document.getElementById('kw').addEventListener('input', function () { kw = this.value.trim(); render(); queueProblemsLoad(); });
 
-  /* 支持从学生详情页带条件跳转 ?kp=xxx&grade=xxx&subject=xxx */
+  /* 支持从学生详情页带条件跳转 ?kp=xxx&grade=xxx&subject=xxx&type=xxx */
   var m = location.search;
   var qkp = (m.match(/[?&]kp=([^&]+)/) || [])[1];
   var qgr = (m.match(/[?&]grade=([^&]+)/) || [])[1];
   var qsj = (m.match(/[?&]subject=([^&]+)/) || [])[1];
-  if (qkp) { kw = decodeURIComponent(qkp); document.getElementById('kw').value = kw; }
-  if (qgr) { fGrade = decodeURIComponent(qgr); }
+  var qtp = (m.match(/[?&]type=([^&]+)/) || [])[1];
+  if (qkp) { var k = decodeURIComponent(qkp); fKp = k; }
+  if (qgr) { var g = decodeURIComponent(qgr); fGrade = /^\d+$/.test(g) ? +g : (G_OLD[g] != null ? G_OLD[g] : '全部'); }
   if (qsj) { fSubj = decodeURIComponent(qsj); }
+  if (qtp) { fType = decodeURIComponent(qtp); }
 
   /* 本机配图占用：只在打开页面时统计一次，避免每次渲染回读几 MB 的 base64 */
   try {
@@ -644,6 +1183,8 @@
     }
   } catch (e) {}
   render();
+  /* 后端元数据（学科/题型/知识点）异步补上：成功重渲染筛选区，失败维持本地九科 + T1-T4 */
+  loadSrvMeta();
 })();
 </script>
 </body>

@@ -7,7 +7,8 @@
    ============================================================ */
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { BOOKS, QBANK, RD } from '../lib/books.js';
+import { BOOKS, QBANK, RD, SRV, srvRegister } from '../lib/books.js';
+import { fetchChapterList, fetchChapterInfo, markChapterRead } from '../lib/session.js';
 import { FX } from '../lib/fx.js';
 
 const route = useRoute();
@@ -18,23 +19,113 @@ const S = RD.load();
 const bump = ref(0);
 const touch = () => { bump.value++; };
 
-const BOOK = computed(() => { bump.value; return BOOKS[S.cur]; });
+/* ---------- 服务端书模式（?bid= 后端书 id）----------
+   目录：/user/chapter/list 游标拉全（size 50，一页不够自动续拉）
+   正文：/user/chapter/get_info?id= → 纯文本按空行分段
+   进度：S.books['sv'+id]（打卡机制与本地书完全一致）
+   setup 内同步进入 —— 模板首渲染就要求 BOOK 存在，不能等 onMounted */
+const SV_CH_SIZE = 50;
+const SV_TOC = {};                     /* sid → 章节数组（模块级缓存，翻篇不重拉） */
+const srvBid = ref(null);
+const srvToc = ref([]);
+const srvTocReady = ref(false);
+const isSrv = computed(() => srvBid.value != null);
+
+async function loadSrvToc(sid) {
+  if (SV_TOC[sid]) { srvToc.value = SV_TOC[sid]; srvTocReady.value = true; return; }
+  const out = [];
+  let cursor = null;
+  for (let guard = 0; guard < 20; guard++) {          /* 20 页 = 1000 章，防接口异常死循环 */
+    const r = await fetchChapterList({ bookId: sid, lastSortId: cursor, size: SV_CH_SIZE });
+    if (!r || !r.ok) break;
+    out.push(...r.list);
+    if (!r.hasMore) { cursor = null; break; }
+    cursor = r.lastSortId;
+  }
+  SV_TOC[sid] = out;
+  srvToc.value = out;
+  srvTocReady.value = true;
+}
+
+function enterSrvMode(bid) {
+  srvBid.value = bid;
+  const key = 'sv' + bid;
+  if (!SRV[key]) {
+    try {
+      const m = JSON.parse(sessionStorage.getItem('xj-srvbook') || 'null');
+      if (m && String(m.sid) === String(bid)) SRV[key] = m;      /* meta 快照直接用 */
+    } catch (e) { /* noop */ }
+  }
+  if (!SRV[key]) {
+    SRV[key] = { id: key, sid: bid, title: '书目 ' + bid, author: '',
+                 unitName: '章', total: 0, tag: '', qEnabled: false, units: [], asks: null };
+  }
+  if (S.cur !== key) S.cur = key;
+  if (!S.books[key]) S.books[key] = { done: 0, answers: {}, mastered: [], msgs: [] };
+  RD.save(S);
+  touch();
+}
+
+const qbInit = parseInt(route.query.bid, 10);
+if (qbInit) enterSrvMode(qbInit);
+if (qbInit) loadSrvToc(qbInit);
+
+/* 书内翻篇走 query 变化（组件复用）；换了书（bid 变）要重进服务端模式 */
+watch(() => route.query.bid, () => {
+  const qb = parseInt(route.query.bid, 10);
+  if (qb && qb !== srvBid.value) { enterSrvMode(qb); loadSrvToc(qb); }
+});
+
+/* ---------- 状态 ---------- */
+const BOOK = computed(() => {
+  bump.value;
+  return BOOKS[S.cur] || SRV[S.cur] ||
+    { id: S.cur, title: '', author: '', unitName: '章', total: 0, qEnabled: false, units: [], asks: null };
+});
 const BP = computed(() => { bump.value; return S.books[S.cur]; });
 
+/* 总篇数：本地 = 书 meta；服务端 = 已拉到的目录长度 */
+const totalAll = computed(() => (isSrv.value
+  ? (srvTocReady.value ? srvToc.value.length : 0)
+  : BOOK.value.total));
+
 const ch = computed(() => {
+  /* ?cid= 章节 id（服务端在读书给的 pointer）：目录全量拉完后按 id 反查显示序号。
+     目录只加载了第一页时序号不可信，所以优先认 id */
+  const cid = parseInt(route.query.cid, 10);
+  if (isSrv.value && cid > 0 && srvToc.value.length) {
+    const i = srvToc.value.findIndex((c) => c.id === cid);
+    if (i >= 0) return i + 1;
+  }
   const raw = parseInt(route.query.ch, 10);
-  const total = BOOK.value.total;
   const n = parseInt(raw, 10);
-  if (!n || n < 1 || n > total) return Math.min(BP.value.done + 1, total);
+  const done = BP.value ? BP.value.done : 0;
+  const total = totalAll.value;
+  if (!total) return n || (done + 1);
+  if (!n || n < 1 || n > total) return Math.min(done + 1, total);
   return n;
 });
 
 const unit = computed(() => {
   const B = BOOK.value;
+  if (isSrv.value) {
+    const c = srvToc.value[ch.value - 1];
+    return { t: (c && c.title) || ('第 ' + ch.value + ' ' + B.unitName), b: (c && c.desc) || '' };
+  }
   return B.units[ch.value - 1] || { t: '第 ' + ch.value + ' ' + B.unitName, b: '' };
 });
 
-const readAlready = computed(() => BP.value.done >= ch.value);
+/* 这一章是否已读：服务端书认后端下发的 readState（逐章真值）；
+   老接口没这个字段时退回 sortId 比对（仅兼容，不再主用） */
+const readAlready = computed(() => {
+  if (isSrv.value) {
+    const c = srvToc.value[ch.value - 1];
+    if (!c) return false;
+    if (c.read != null) return !!c.read;
+    return !!(c.sortId && BP.value && c.sortId <= BP.value.done);
+  }
+  return BP.value.done >= ch.value;
+});
 
 /* 本书是否给这一篇配了题（书级开关 + 篇级题目）
    读后题引用题库（qid → QBANK），支持三种题型：
@@ -61,9 +152,32 @@ const kindName = computed(() => KIND_NAME[ask.value && ask.value.kind] || '');
 /* T2：题干按 {{n}} 占位切开，占位处内联输入框 */
 const askParts = computed(() => ((ask.value && ask.value.q) || '').split(/\{\{\d+\}\}/));
 
-/* ---------- 演示正文 ---------- */
+/* ---------- 正文 ----------
+   服务端书：get_info 拉纯文本，按空行分段（\r\n 统一成 \n）；
+   模板用 {{ }} 渲染自动转义，无 XSS 风险。
+   本地书：原型演示段落（版权文本不能内置）。 */
+const svBody = ref({ loading: false, err: '', paras: [] });
+
+async function loadSrvBody() {
+  if (!isSrv.value || !srvTocReady.value) return;
+  const c = srvToc.value[ch.value - 1];
+  if (!c) { svBody.value = { loading: false, err: '', paras: [] }; return; }
+  svBody.value = { loading: true, err: '', paras: [] };
+  const r = await fetchChapterInfo(c.id);
+  if (!r || !r.ok || !r.ch) {
+    svBody.value = { loading: false, err: (r && r.msg) || '正文加载失败', paras: [] };
+    return;
+  }
+  const paras = String(r.ch.content || '').replace(/\r\n/g, '\n')
+    .split(/\n{2,}/).map((s) => s.trim()).filter(Boolean);
+  svBody.value = { loading: false, err: paras.length ? '' : '这一章还没录入正文', paras };
+}
+
+watch([ch, srvTocReady], () => { loadSrvBody(); }, { immediate: true });
+
 const CN_NUM = '一二三四五六';
 const bodyParas = computed(() => {
+  if (isSrv.value) return svBody.value.paras.map((text) => ({ demo: false, text }));
   const B = BOOK.value, u = unit.value;
   const out = [
     { demo: true, text: '（原型演示文本 · 正式版这里显示由管理端下发的正版章节内容，此页只负责舒适的排版与阅读交互。）' }
@@ -84,7 +198,7 @@ const bodyParas = computed(() => {
 
 const metaText = computed(() => (
   '《' + BOOK.value.title + '》· ' + BOOK.value.author +
-  ' · ' + BOOK.value.unitName + ' ' + ch.value + ' / ' + BOOK.value.total +
+  ' · ' + BOOK.value.unitName + ' ' + ch.value + ' / ' + (totalAll.value || '…') +
   (readAlready.value ? ' · 已读 ✓' : '')
 ));
 
@@ -119,8 +233,10 @@ function toast(msg) {
 
 /* ---------- 翻页 ---------- */
 function goCh(n) {
-  if (n < 1 || n > BOOK.value.total) return;
-  router.push({ name: 'read', query: { ch: n } });
+  if (n < 1 || (totalAll.value && n > totalAll.value)) return;
+  router.push(isSrv.value
+    ? { name: 'read', query: { ch: n, bid: srvBid.value } }
+    : { name: 'read', query: { ch: n } });
 }
 
 /* ---------- 每篇一问 ---------- */
@@ -194,7 +310,7 @@ function submitAsk() {
 
 function nextChapter() {
   askOpen.value = false;
-  if (ch.value < BOOK.value.total) goCh(ch.value + 1);
+  if (totalAll.value && ch.value < totalAll.value) goCh(ch.value + 1);
   else router.push({ name: 'reading' });
 }
 
@@ -207,9 +323,34 @@ function skipAsk() {
 let backTimer = 0;
 const finishBtnEl = ref(null);
 
+/* 服务端书：把「读完这一章」写回后端（user_chapter_read + current_read 指针）。
+   必须用目录里的真 chapterId / sortId —— sort_id 有洞，显示序号 ≠ sortId。
+   失败只告警：本地进度已记，不阻塞阅读 */
+function pushReadRecord() {
+  if (!isSrv.value || srvBid.value == null) return;
+  const c = srvToc.value[ch.value - 1];
+  if (!c || !c.id) return;
+  markChapterRead({
+    bookId: srvBid.value, chapterId: c.id, sortId: c.sortId || ch.value
+  }).then((r) => {
+    if (!r.ok) console.warn('[read] 阅读记录提交失败：', r.msg);
+  });
+}
+
 function finish() {
   const already = readAlready.value;
   RD.checkin(S, ch.value, 0);
+  /* 服务端书：本地先标记这一章已读（后端可能还没落库，回目录/再进要立刻看到 ✓）。
+     计数 +1 而不是取 sortId —— sort_id 有洞，拿它当章数会虚高 */
+  const c0 = isSrv.value ? srvToc.value[ch.value - 1] : null;
+  if (c0 && !c0.read) {
+    c0.read = true;
+    if (BP.value) {
+      BP.value.done = (BP.value.done || 0) + 1;
+      RD.save(S);
+    }
+  }
+  pushReadRecord();
   touch();
   if (FX && FX.burstFrom && finishBtnEl.value) FX.burstFrom(finishBtnEl.value, already ? 8 : 14);
   toast(already ? '打卡已记 · 今天读到' + BOOK.value.unitName + ' ' + ch.value
@@ -264,8 +405,11 @@ onBeforeUnmount(() => {
       <p class="reader-meta">{{ metaText }}</p>
       <div v-if="unit.b" class="reader-brief">{{ unit.b }}</div>
 
-      <!-- 正文（原型为演示文本） -->
+      <!-- 正文（本地书为演示文本；服务端书 get_info 拉正文，空行分段） -->
       <article class="reader-body" :style="{ fontSize: FS + 'px' }">
+        <p v-if="isSrv && svBody.loading" class="demo">正文加载中…</p>
+        <p v-else-if="isSrv && svBody.err" class="demo">{{ svBody.err }}</p>
+        <p v-else-if="isSrv && !bodyParas.length" class="demo">这一章还没录入正文</p>
         <p v-for="(p, i) in bodyParas" :key="i" :class="{ demo: p.demo }">{{ p.text }}</p>
       </article>
 
@@ -275,7 +419,7 @@ onBeforeUnmount(() => {
         <button ref="finishBtnEl" class="btn-brand" :class="{ 'btn-ghost': readAlready }" type="button" @click="finish">
           {{ readAlready ? '本篇已读 ✓ · 记一下打卡' : '读完这篇 · 打卡' }}
         </button>
-        <button class="btn-ghost" type="button" :disabled="ch >= BOOK.total" @click="goCh(ch + 1)">下一篇 ›</button>
+        <button class="btn-ghost" type="button" :disabled="totalAll ? ch >= totalAll : false" @click="goCh(ch + 1)">下一篇 ›</button>
       </div>
     </div>
 
@@ -362,7 +506,7 @@ onBeforeUnmount(() => {
         <div class="askpop-foot">
           <button v-if="!askRes" class="btn-ghost" type="button" @click="skipAsk">先不答，回目录</button>
           <button v-else class="btn-brand" type="button" @click="nextChapter">
-            {{ ch < BOOK.total ? '下一' + BOOK.unitName + ' ›' : '回目录 · 全书读完' }}
+            {{ totalAll && ch < totalAll ? '下一' + BOOK.unitName + ' ›' : '回目录 · 全书读完' }}
           </button>
         </div>
       </div>
