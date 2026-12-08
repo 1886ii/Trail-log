@@ -1,8 +1,10 @@
 package org.example.trai.controller.user;
 
 import jakarta.annotation.Resource;
+import org.example.trai.annotation.ModuleAccess;
 import org.example.trai.common.Return;
 import org.example.trai.enmus.Codes;
+import org.example.trai.enmus.UserAccessTier;
 import org.example.trai.entity.DTO.BookGetDTO;
 import org.example.trai.entity.DTO.UserReadChapterDTO;
 import org.example.trai.entity.VO.BookListVO;
@@ -16,6 +18,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
+@ModuleAccess(UserAccessTier.RECORD_READ)
 @RestController
 @RequestMapping("/user/book")
 public class UserBookController {

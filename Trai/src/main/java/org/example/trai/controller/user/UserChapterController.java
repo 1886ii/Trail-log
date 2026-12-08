@@ -1,8 +1,10 @@
 package org.example.trai.controller.user;
 
 import jakarta.annotation.Resource;
+import org.example.trai.annotation.ModuleAccess;
 import org.example.trai.common.Return;
 import org.example.trai.enmus.Codes;
+import org.example.trai.enmus.UserAccessTier;
 import org.example.trai.entity.DTO.ChapterGetDTO;
 import org.example.trai.entity.VO.ChapterGetVO;
 import org.example.trai.entity.VO.ChapterInfoVO;
@@ -12,6 +14,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
+@ModuleAccess(UserAccessTier.RECORD_READ)
 @RestController
 @RequestMapping("/user/chapter")
 public class UserChapterController {

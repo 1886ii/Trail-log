@@ -1,8 +1,10 @@
 package org.example.trai.controller.user;
 
 import jakarta.annotation.Resource;
+import org.example.trai.annotation.ModuleAccess;
 import org.example.trai.common.Return;
 import org.example.trai.enmus.Codes;
+import org.example.trai.enmus.UserAccessTier;
 import org.example.trai.entity.VO.SubjectGetVO;
 import org.example.trai.interceptor.UserLoginInterceptor;
 import org.example.trai.service.SubjectService;
@@ -12,6 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 
+@ModuleAccess(UserAccessTier.ALL)
 @RestController
 @RequestMapping("/user/subject")
 public class UserSubjectController {

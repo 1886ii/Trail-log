@@ -3,9 +3,11 @@ package org.example.trai.controller.user;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
+import org.example.trai.annotation.ModuleAccess;
 import org.example.trai.common.Common;
 import org.example.trai.common.Return;
 import org.example.trai.enmus.Codes;
+import org.example.trai.enmus.UserAccessTier;
 import org.example.trai.entity.BO.UserSessionBO;
 import org.example.trai.entity.DTO.PostGetDTO;
 import org.example.trai.entity.DTO.PostGetMeDTO;
@@ -20,6 +22,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
+@ModuleAccess(UserAccessTier.RECORD_ONLY)
 @RestController
 @RequestMapping("/user/post")
 public class UserPostController {

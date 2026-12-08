@@ -8,6 +8,7 @@ import org.example.trai.entity.PO.EssayPO;
 import org.example.trai.entity.PO.ProblemPO;
 import org.example.trai.entity.PO.ProblemRecordPO;
 import org.example.trai.entity.PO.SubjectPO;
+import org.example.trai.entity.VO.AdminEssayVO;
 import org.example.trai.entity.VO.EssayDetailVO;
 import org.example.trai.entity.VO.EssayTaskVO;
 import org.example.trai.mapper.EssayMapper;
@@ -242,4 +243,39 @@ public class EssayService {
             return null;
         }
     }
+
+    /* ============================ 管理端·任务列表 ============================ */
+
+    /** 管理端：已发布作文任务列表（state 1 进行中 / 2 已结束，含题面与科目名；无 join，批量单表 Java 组装）
+     *  用途：tasks.html 布置每日作文时「选已发布作文」下拉、essays.html 任务列表对账。 */
+    public List<AdminEssayVO> adminList() {
+        essayMapper.closeExpired(LocalDateTime.now());           // 到点自动结束：与列表同口径
+        List<EssayPO> essays = essayMapper.queryActive();
+        if (essays.isEmpty()) return List.of();
+
+        List<Long> problemIds = essays.stream().map(EssayPO::getProblemId).filter(Objects::nonNull).distinct().toList();
+        Map<Long, ProblemPO> problemMap = problemIds.isEmpty() ? Map.of()
+                : problemMapper.queryByIds(problemIds).stream()
+                .collect(Collectors.toMap(ProblemPO::getId, Function.identity(), (a, b) -> a));
+        Map<Long, String> subjectName = subjectMapper.queryAll().stream()
+                .filter(s -> s.getId() != null)
+                .collect(Collectors.toMap(SubjectPO::getId, SubjectPO::getSubjectName, (a, b) -> a));
+
+        List<AdminEssayVO> out = new ArrayList<>(essays.size());
+        for (EssayPO e : essays) {
+            ProblemPO p = problemMap.get(e.getProblemId());
+            if (p == null) continue;                              // 题已删，跳过
+            AdminEssayVO vo = new AdminEssayVO();
+            vo.setId(e.getId());
+            vo.setProblemId(e.getProblemId());
+            vo.setTitle(p.getProblem());
+            vo.setSubjectName(subjectName.getOrDefault(p.getSubjectId(), ""));
+            vo.setDueTime(fmt(e.getDueTime()));
+            vo.setMinWords(nvl(e.getMinWords()));
+            vo.setState(e.getState());
+            out.add(vo);
+        }
+        return out;
+    }
+
 }

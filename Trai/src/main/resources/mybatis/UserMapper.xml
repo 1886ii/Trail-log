@@ -36,6 +36,14 @@
         </where>
     </select>
 
+    <!-- 管理端学生选择器 / 发布对象：当前管理员关联的学生（禁用账号不返回） -->
+    <select id="queryByAdmin" resultType="org.example.trai.entity.PO.UserPO">
+        select id, nickname, account, grade, state
+        from user
+        where admin_id = #{adminId} and state != 2
+        order by id
+    </select>
+
     <!-- 学生端修改资料：只更新前端传了的字段；id 从会话取，账号/权限/头像/密码都不在这里动 -->
     <update id="updateInfo">
         update user
